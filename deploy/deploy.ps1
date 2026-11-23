@@ -1,7 +1,20 @@
-param([Parameter(Mandatory)][string]$Ref)
+# Usage: deploy\deploy.ps1 -Ref <tag|branch> [-App <install folder>] [-Src <source clone>]
+#   -Src defaults to the repository that holds this script (the parent of deploy\).
+#   -App is the folder that holds run-player.bat and .venv: the environment variable CUEME_APP if set,
+#   otherwise D:\Tools\companionplayer if it exists.
+param(
+    [Parameter(Mandatory)][string]$Ref,
+    [string]$App = $env:CUEME_APP,
+    [string]$Src = (Split-Path -Parent $PSScriptRoot)
+)
 $ErrorActionPreference = 'Stop'
-$Src = 'D:\Tools\CompanionPlayer-src'
-$App = 'D:\Tools\companionplayer'      # the folder that holds run-player.bat and .venv
+if (-not $App) {
+    if (Test-Path 'D:\Tools\companionplayer' -PathType Container) { $App = 'D:\Tools\companionplayer' }
+    else { throw "No install folder given. Pass -App <folder> (the folder that holds run-player.bat and .venv) or set the environment variable CUEME_APP." }
+}
+if (-not (Test-Path $App -PathType Container)) {
+    throw "The install folder '$App' does not exist. Create it first or pass another one with -App <folder>."
+}
 
 function Invoke-G {
     git.exe -C $Src @args

@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
-SRC=/opt/companionplayer-src
-APP=/opt/media-player
+# Usage: deploy/deploy.sh [ref] [install folder]
+#   ref             tag or branch to deploy (default: main)
+#   install folder  default: $CUEME_APP if set, otherwise /opt/media-player
+#   The source checkout is the repository that holds this script ($CUEME_SRC overrides it).
+SRC=${CUEME_SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 REF=${1:-main}
+APP=${2:-${CUEME_APP:-/opt/media-player}}
+if [ ! -d "$APP" ]; then
+  echo "The install folder $APP does not exist. Create it first, or pass the folder as the second argument (or set CUEME_APP)." >&2
+  exit 1
+fi
 cd "$SRC"
 git fetch -q --tags --prune origin
 git checkout -q "$REF"

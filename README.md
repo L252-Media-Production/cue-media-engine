@@ -26,6 +26,28 @@ Every time after that (from this folder):
 ```
 Open http://localhost:8080. At startup the available audio output devices are printed.
 
+### Deploy from a fresh clone
+The scripts in `deploy/` copy `player.py`, `requirements.txt`, `cpl/` and `static/` (and `run-player.bat` on Windows) from a clone of this repository into an install folder, and write the deployed tag or commit to `VERSION` there. The source is always the clone that holds the script. The script checks out the tag or branch you name in that clone (a branch is also reset to `origin`), so keep no uncommitted work in it. The install folder must exist; your playlists, library and settings in it are kept. Stop the player before you deploy.
+
+Windows (PowerShell):
+```
+git clone https://github.com/L252-Media-Production/cue-media-engine.git C:\cueme-src
+New-Item -ItemType Directory -Force C:\CueME
+powershell -ExecutionPolicy Bypass -File C:\cueme-src\deploy\deploy.ps1 -Ref v2.8.0 -App C:\CueME
+C:\CueME\run-player.bat
+```
+Instead of `-App` you can set the environment variable `CUEME_APP` to the install folder.
+
+macOS and Linux:
+```
+git clone https://github.com/L252-Media-Production/cue-media-engine.git ~/cueme-src
+mkdir -p ~/cueme
+bash ~/cueme-src/deploy/deploy.sh v2.8.0 ~/cueme
+cd ~/cueme && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python player.py
+```
+Without the second argument the install folder is `$CUEME_APP`, or `/opt/media-player` when that is not set. On a Linux service, restart it after the deploy (`sudo systemctl restart <your service>`); the venv only needs `pip install` again when `requirements.txt` changed.
+
 ## Library and playlists
 - **Library** (left of the web page): every audio file is stored **once**, in `media/library/`. Upload with
   the orange upload button beside the library search box (choose Files or Folder) or by dragging files and folders together anywhere onto the library. A folder becomes a new library folder, keeping any folders inside it; wav, mp3, ogg and flac files are uploaded as they are; with ffmpeg installed, many more formats are accepted too (see **ffmpeg (optional)** below). Hidden files are skipped. Drop a folder onto an existing library folder to put it inside that folder. Files being uploaded appear as rows at the top of the library with a progress bar (a failed one stays until you click it). Each file in a playlist shows a small badge with the number of playlists using it; click the badge to jump to the track in each of those playlists in turn (the reverse of the coloured flag on a playlist row, which jumps to the track in the library). The cross on a folder deletes it; if it is not empty you are asked to confirm, and everything in it is deleted and removed from the playlists.

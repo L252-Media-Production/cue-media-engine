@@ -2,6 +2,10 @@
 
 Newest first. The player (`player.py` + `static/`) and the Companion module share the major.minor version; the module warns when they differ.
 
+## Deploy scripts (no player change)
+
+- **Deploy from any clone:** `deploy/deploy.ps1` and `deploy/deploy.sh` no longer point at one fixed source folder: they deploy from the repository they are in. The install folder is now a parameter (`-App` on Windows, the second argument on macOS / Linux) or the environment variable `CUEME_APP`; without either, the old default is used (`D:\Tools\companionplayer` when it exists, `/opt/media-player`), and the script stops with a clear message when there is no install folder. Everything else the scripts do is unchanged. The README has the exact commands for Windows, Mac and Linux.
+
 ## Rename: Cue Media Engine (CueME)
 
 The product is now called **Cue Media Engine** (short form **CueME**; before: CompanionPlayer). The version is still 2.8.0. Only what a user sees changed: page title and header, Help, tour, Settings footer, README, messages and the Companion module's names. Unchanged on purpose, so nothing breaks: the `cpl/` package and `player.py`, API paths, OSC addresses, variable names and the `mp_` prefix, config and data file names, `cp_*` browser keys, the `X-CompanionPlayer-Client` header, and the `player_version` field.

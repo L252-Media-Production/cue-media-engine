@@ -6,8 +6,10 @@
   * run-player.bat: not empty, every line ends with CRLF (no bare LF), checks for cpl\\__init__.py and static\\help.html, runs player.py
   * run-player.command: not empty, executable (file mode and, in git, 100755), checks for cpl/__init__.py and static/help.html, `bash -n` accepts it
   * deploy/deploy.sh and deploy/deploy.ps1: not empty; deploy.sh copies player.py, static/ and cpl/; deploy.ps1 copies player.py, run-player.bat, static and cpl
+  * neither deploy script hard-codes the source clone (it is the repository that holds the script) and the install folder is a parameter / environment variable (CUEME_APP)
+  * deploy.sh, run from another folder against a throw-away clone with a local origin, deploys that clone into the given folder and refuses a missing folder
 """
-import os, stat, subprocess, sys, unittest
+import os, shutil, stat, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,6 +55,57 @@ class Launchers(unittest.TestCase):
             self.assertIn(needle, ps, f"deploy.ps1 does not deploy {needle!r}")
         self.assertIn(b"run-player.bat", ps, "deploy.ps1 copies run-player.bat: it must be the real one")
         self.assertEqual(subprocess.run(["bash", "-n", str(ROOT / "deploy/deploy.sh")], capture_output=True).returncode, 0)
+
+    def test_deploy_scripts_have_no_fixed_source(self):
+        sh, ps = read("deploy/deploy.sh"), read("deploy/deploy.ps1")
+        for old in (b"CompanionPlayer-src", b"/opt/companionplayer-src"):
+            self.assertNotIn(old, sh, f"deploy.sh hard-codes the source clone {old!r}")
+            self.assertNotIn(old, ps, f"deploy.ps1 hard-codes the source clone {old!r}")
+        self.assertIn(b"$PSScriptRoot", ps, "deploy.ps1: the source must default to the repository that holds the script")
+        self.assertIn(b"[string]$App", ps, "deploy.ps1: the install folder must be the parameter -App")
+        self.assertIn(b"CUEME_APP", ps)
+        self.assertIn(b"BASH_SOURCE", sh, "deploy.sh: the source must default to the repository that holds the script")
+        self.assertIn(b"CUEME_APP", sh)
+
+    def test_deploy_sh_deploys_its_own_clone(self):
+        if os.name == "nt" or not shutil.which("rsync") or not shutil.which("git"):
+            self.skipTest("needs bash, git and rsync")
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+        env.pop("CUEME_APP", None)
+        env.pop("CUEME_SRC", None)
+
+        def git(*a, cwd):
+            subprocess.run(["git", *a], cwd=cwd, env=env, check=True, capture_output=True)
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            origin, src, app, other = td / "origin.git", td / "src", td / "app", td / "elsewhere"
+            for d in (src / "deploy", src / "static", src / "cpl", app, other):
+                d.mkdir(parents=True)
+            shutil.copy(ROOT / "deploy/deploy.sh", src / "deploy/deploy.sh")
+            for f in ("player.py", "requirements.txt", "static/help.html", "cpl/__init__.py"):
+                (src / f).write_text("x\n")
+            git("init", "-q", "--bare", str(origin), cwd=td)
+            git("init", "-q", "-b", "main", cwd=src)
+            git("add", "-A", cwd=src)
+            git("commit", "-q", "-m", "c", cwd=src)
+            git("tag", "vtest", cwd=src)
+            git("remote", "add", "origin", str(origin), cwd=src)
+            git("push", "-q", "-u", "origin", "main", "vtest", cwd=src)
+
+            r = subprocess.run(["bash", str(src / "deploy/deploy.sh"), "main", str(app)], cwd=other, env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            for f in ("player.py", "requirements.txt", "static/help.html", "cpl/__init__.py"):
+                self.assertTrue((app / f).is_file(), f"{f} not deployed")
+            self.assertEqual((app / "VERSION").read_text().strip(), "vtest")
+
+            missing = td / "nope"
+            r = subprocess.run(["bash", str(src / "deploy/deploy.sh"), "main"], cwd=other, capture_output=True, text=True,
+                               env=dict(env, CUEME_APP=str(missing)))
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("CUEME_APP", r.stderr)
+            self.assertFalse(missing.exists())
 
 
 if __name__ == "__main__":
