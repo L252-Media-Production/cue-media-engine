@@ -5,10 +5,12 @@ signature duck_curve(key, level, ratio, threshold_db, hold) introduced in split 
 Part 2, the duck loop with the fake clock: every iteration of _duck_loop is one 10 ms step of the fake clock, so attack and release follow
 gr(k) = target * (1 - exp(-k * 10 ms / attack)) and gr(k) = gr0 * exp(-k * 10 ms / release) exactly, and the background decks are scaled by 10^(-gr/20)."""
 import asyncio
+import concurrent.futures
 import math
 import shutil
 import sys
 import tempfile
+import time as real_time
 import unittest
 from pathlib import Path
 
@@ -212,6 +214,22 @@ class DuckLoop(EngineCase):
         self.assertTrue(self.P.DUCK["task"].done(), "the loop ends when the duck is released")
 
     async def test_the_dip_starts_20_ms_before_the_loud_part_of_the_top_track(self):
+        await self.check_dip_start()
+
+    async def test_the_dip_start_does_not_depend_on_how_fast_the_key_is_worked_out(self):
+        """Regression (2.9.1 on Linux): the dip test waited for the key with the fake asyncio.sleep, i.e. about 2 ms of real time, and failed
+        whenever the analysis thread was slower than that. Every executor job here takes 50 ms longer, so a wait that does not take real time fails every time."""
+        class SlowPool(concurrent.futures.ThreadPoolExecutor):
+            def submit(self, fn, /, *args, **kwargs):
+                def slow():
+                    real_time.sleep(0.05)
+                    return fn(*args, **kwargs)
+                return super().submit(slow)
+        pool = SlowPool(max_workers=2)
+        asyncio.get_running_loop().set_default_executor(pool)
+        await self.check_dip_start()
+
+    async def check_dip_start(self):
         P = self.P
         import wave                                                           # "late.wav" is rewritten here: 0.5 s of silence, then 1.5 s of half-scale DC
         path = self.dir / "media" / "library" / "late.wav"
