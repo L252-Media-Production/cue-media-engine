@@ -1,0 +1,269 @@
+# Publish the .deb files of a final GitHub Release into the signed apt repository at https://dl.cuemestage.com/apt
+# (same R2 bucket and domain as the downloads, prefix apt/; packaging/APT.md).
+#   - release published: runs for a final Release only; a pre-release never enters the apt repository (the job is skipped).
+#     Such a run uses this file as it is at the released tag's commit.
+#   - workflow_dispatch with a tag: (re-)publish an existing, published, final Release (works only once this file is on main).
+# The job runs in the GitHub Environment apt-signing (required reviewer: every run waits for approval before the signing key is
+# released to it). Only the existing Packages files are downloaded; packaging/apt-repo.py merges the new stanzas, writes
+# Release, signs it, and the job uploads: pool/ first, then the indexes, then Release, Release.gpg and InRelease last, then
+# the key files. It never deletes anything in the bucket and never overwrites a different pool file.
+# Configuration: secrets R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY; variable R2_BUCKET (as publish-downloads.yml);
+# environment secrets APT_GPG_PRIVATE_KEY (the signing subkey only) and APT_GPG_PASSPHRASE; packaging/apt-public-key.asc.
+# Action SHA as in deb.yml.
+name: Publish apt repository
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Final release tag to publish into the apt repository, e.g. v2.9.2"
+        required: true
+
+concurrency:
+  group: apt-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish to the apt repository
+    # A pre-release is skipped here, before the environment asks for approval.
+    if: github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: apt-signing
+    env:
+      TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+      REPO: ${{ github.repository }}
+      APT_URL: https://dl.cuemestage.com/apt
+      PREFIX: apt
+    steps:
+      - name: Check the configuration
+        env:
+          # only whether each secret is set, never its value
+          HAS_R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID != '' }}
+          HAS_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
+          HAS_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY != '' }}
+          HAS_APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY != '' }}
+          HAS_APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE != '' }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: |
+          missing=""
+          [ "$HAS_R2_ACCOUNT_ID" = true ] || missing="$missing secret:R2_ACCOUNT_ID"
+          [ "$HAS_R2_ACCESS_KEY_ID" = true ] || missing="$missing secret:R2_ACCESS_KEY_ID"
+          [ "$HAS_R2_SECRET_ACCESS_KEY" = true ] || missing="$missing secret:R2_SECRET_ACCESS_KEY"
+          [ "$HAS_APT_GPG_PRIVATE_KEY" = true ] || missing="$missing environment-secret(apt-signing):APT_GPG_PRIVATE_KEY"
+          [ "$HAS_APT_GPG_PASSPHRASE" = true ] || missing="$missing environment-secret(apt-signing):APT_GPG_PASSPHRASE"
+          [ -n "$R2_BUCKET" ] || missing="$missing variable:R2_BUCKET"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing configuration (Settings > Secrets and variables > Actions, and Settings > Environments > apt-signing):$missing"
+            exit 1
+          fi
+          printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            || { echo "::error::tag '$TAG' is not vX.Y.Z: only final releases enter the apt repository"; exit 1; }
+          echo "DEB_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          echo "tag $TAG, package version ${TAG#v}, repository $APT_URL"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the public key
+        run: |
+          if [ ! -s packaging/apt-public-key.asc ]; then
+            echo "::error::packaging/apt-public-key.asc is missing: create the key and commit its public part first (packaging/APT.md, 'The signing key')"
+            exit 1
+          fi
+          grep -q 'BEGIN PGP PUBLIC KEY BLOCK' packaging/apt-public-key.asc \
+            || { echo "::error::packaging/apt-public-key.asc is not an ASCII-armored public key"; exit 1; }
+          gpg --batch --with-colons --import-options show-only --import packaging/apt-public-key.asc | grep '^fpr:'
+
+      - name: Read the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          info=$(gh release view "$TAG" --repo "$REPO" --json isDraft,isPrerelease)
+          if [ "$(printf '%s' "$info" | jq -r .isDraft)" != false ]; then
+            echo "::error::Release $TAG is a draft or cannot be read: publish it first"
+            exit 1
+          fi
+          if [ "$(printf '%s' "$info" | jq -r .isPrerelease)" != false ]; then
+            echo "::error::Release $TAG is a pre-release: pre-releases never enter the apt repository"
+            exit 1
+          fi
+          echo "Release $TAG is published and final"
+
+      - name: Download and check the release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir assets
+          gh release download "$TAG" --repo "$REPO" --dir assets --pattern '*.deb' --pattern SHA256SUMS
+          cd assets
+          ls -l
+          sha256sum -c --ignore-missing SHA256SUMS
+          for p in debian12_amd64 debian12_arm64 debian13_amd64 debian13_arm64; do
+            f="cue-media-engine_${DEB_VERSION}_${p}.deb"
+            [ -f "$f" ] || { echo "::error::the Release has no $f"; exit 1; }
+            grep -Eq "^[0-9a-f]{64}  $f\$" SHA256SUMS || { echo "::error::$f is not listed in SHA256SUMS"; exit 1; }
+          done
+
+      - name: Fetch the published indexes
+        # Only the Packages files (and the current Release, to see they belong together) are downloaded; a 404 is an empty
+        # repository (the first run). The query string and no-cache get past the 60-second edge cache.
+        run: |
+          set -uo pipefail
+          fetch() {   # fetch <path under apt/>: 0 = downloaded, 1 = 404; anything else fails the job
+            mkdir -p "repo/$(dirname "$1")"
+            code=$(curl -sS -L -H 'Cache-Control: no-cache' -o "repo/$1" -w '%{http_code}' "$APT_URL/$1?v=$GITHUB_RUN_ID-$RANDOM") \
+              || { echo "::error::cannot fetch $APT_URL/$1"; exit 1; }
+            case "$code" in
+              200) echo "found $1"; return 0 ;;
+              404) rm -f "repo/$1"; echo "none  $1 (404)"; return 1 ;;
+              *) echo "::error::$APT_URL/$1 answered HTTP $code"; exit 1 ;;
+            esac
+          }
+          for s in bookworm trixie; do
+            had=0
+            for a in amd64 arm64; do
+              fetch "dists/$s/main/binary-$a/Packages" && had=1
+            done
+            if fetch "dists/$s/Release"; then
+              python3 packaging/apt-repo.py check --repo repo --allow-missing-gz \
+                || { echo "::error::the published dists/$s/Packages do not match the published Release (stale cache?): run again in a minute"; exit 1; }
+              rm -f "repo/dists/$s/Release"
+            elif [ "$had" = 1 ]; then
+              echo "::error::dists/$s has Packages but no Release"; exit 1
+            fi
+          done
+
+      - name: Build the repository tree
+        run: |
+          set -euo pipefail
+          python3 packaging/apt-repo.py add --repo repo --version "$DEB_VERSION" assets/*.deb
+          python3 packaging/apt-repo.py release --repo repo
+          python3 packaging/apt-repo.py key --repo repo --public-key packaging/apt-public-key.asc
+          find repo -type f | sort
+
+      - name: Sign the Release files
+        # The environment secrets are given to this step only. The key goes to gpg on stdin (apt-repo.py --import-env), the
+        # passphrase through a pipe (--passphrase-fd); GNUPGHOME is a temporary folder deleted when the step ends.
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$RUNNER_TEMP/apt-gnupg"
+          cleanup() { gpgconf --homedir "$GNUPGHOME" --kill all 2>/dev/null || true; rm -rf "$GNUPGHOME"; }
+          trap cleanup EXIT
+          rm -rf "$GNUPGHOME"
+          install -d -m 700 "$GNUPGHOME"
+          python3 packaging/apt-repo.py sign --repo repo --public-key packaging/apt-public-key.asc \
+            --import-env APT_GPG_PRIVATE_KEY --passphrase-env APT_GPG_PASSPHRASE
+          python3 packaging/apt-repo.py check --repo repo --public-key packaging/apt-public-key.asc
+
+      - name: Remove the signing home
+        if: always()
+        run: |
+          gpgconf --homedir "$RUNNER_TEMP/apt-gnupg" --kill all 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/apt-gnupg"
+
+      - name: Upload to R2
+        # The R2 secrets are given to this step only, as environment variables; nothing here echoes them.
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          AWS_DEFAULT_REGION: auto
+          # AWS CLI 2.23+ adds CRC checksums to every request and checks them on responses by default; R2 rejects or does not
+          # return those, so uploads fail. Only send/check checksums when an operation requires them.
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          set -euo pipefail
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          put() {   # put <path under repo/> <cache-control> <content-type>
+            echo "upload $PREFIX/$1"
+            aws s3 cp --endpoint-url "$endpoint" --only-show-errors --no-progress \
+              --cache-control "$2" --content-type "$3" "repo/$1" "s3://$R2_BUCKET/$PREFIX/$1"
+          }
+          put_pool() {   # a pool file is immutable: upload it once; identical = skip, different = fail
+            key="$PREFIX/$1"
+            size=$(stat -c %s "repo/$1")
+            have=$(aws s3api head-object --endpoint-url "$endpoint" --bucket "$R2_BUCKET" --key "$key" \
+                     --query ContentLength --output text 2>/dev/null || true)
+            if [ -n "$have" ] && [ "$have" != None ]; then
+              [ "$have" = "$size" ] || { echo "::error::$key is already in the bucket with size $have, ours is $size: pool files are never overwritten"; exit 1; }
+              aws s3 cp --endpoint-url "$endpoint" --only-show-errors --no-progress "s3://$R2_BUCKET/$key" existing.deb
+              a=$(sha256sum existing.deb | cut -d' ' -f1); b=$(sha256sum "repo/$1" | cut -d' ' -f1); rm -f existing.deb
+              [ "$a" = "$b" ] || { echo "::error::$key is already in the bucket with SHA-256 $a, ours is $b: pool files are never overwritten"; exit 1; }
+              echo "skip   $key (identical)"
+              return 0
+            fi
+            put "$1" "public, max-age=31536000, immutable" application/vnd.debian.binary-package
+          }
+          cd_repo_files() { (cd repo && find "$@" -type f | sort); }
+          # (1) the packages
+          for f in $(cd_repo_files pool); do put_pool "$f"; done
+          # (2) the indexes
+          for f in $(cd_repo_files dists -name Packages); do put "$f" "public, max-age=60" "text/plain; charset=utf-8"; done
+          for f in $(cd_repo_files dists -name Packages.gz); do put "$f" "public, max-age=60" application/gzip; done
+          # (3) the signed files last, so a client never sees a Release whose indexes are not there yet
+          for s in $(ls repo/dists); do
+            put "dists/$s/Release" "public, max-age=60" "text/plain; charset=utf-8"
+            put "dists/$s/Release.gpg" "public, max-age=60" application/pgp-signature
+            put "dists/$s/InRelease" "public, max-age=60" "text/plain; charset=utf-8"
+          done
+          # (4) the public key
+          put cue-media-engine.gpg "public, max-age=300" application/pgp-keys
+          put cue-media-engine.asc "public, max-age=300" application/pgp-keys
+
+      - name: Verify what was published
+        run: |
+          set -uo pipefail
+          hint="If every URL fails, the bucket's custom domain is probably not connected or not public yet."
+          get() {   # get <path under apt/> into verify/
+            mkdir -p "verify/$(dirname "$1")"
+            curl -fsSL -H 'Cache-Control: no-cache' -o "verify/$1" "$APT_URL/$1?v=$GITHUB_RUN_ID-$RANDOM" \
+              || { echo "::error::cannot download $APT_URL/$1. $hint"; exit 1; }
+          }
+          for s in $(ls repo/dists); do
+            for f in InRelease Release Release.gpg; do get "dists/$s/$f"; done
+            for f in $(cd repo && find "dists/$s" -name 'Packages*' -type f | sort); do get "$f"; done
+          done
+          get cue-media-engine.gpg
+          cmp verify/cue-media-engine.gpg repo/cue-media-engine.gpg || { echo "::error::$APT_URL/cue-media-engine.gpg differs from packaging/apt-public-key.asc"; exit 1; }
+          python3 packaging/apt-repo.py check --repo verify --public-key packaging/apt-public-key.asc \
+            || { echo "::error::the published Release files do not verify (signature or hashes); see above"; exit 1; }
+          for f in $(cd repo && find pool -type f | sort); do
+            url="$APT_URL/$f"
+            curl -fsSL -o check.deb "$url?v=$GITHUB_RUN_ID" || { echo "::error::cannot download $url. $hint"; exit 1; }
+            a=$(sha256sum check.deb | cut -d' ' -f1); b=$(sha256sum "repo/$f" | cut -d' ' -f1); rm -f check.deb
+            [ "$a" = "$b" ] || { echo "::error::$url has SHA-256 $a, expected $b"; exit 1; }
+            echo "200 $url (SHA-256 matches)"
+          done
+          for img in debian:12 debian:13; do
+            echo "apt-get update in $img"
+            # ca-certificates first (from the image's own sources): the repository is https
+            out=$(docker run --rm -v "$PWD/repo/cue-media-engine.gpg:/etc/apt/keyrings/cue-media-engine.gpg:ro" -e APT_URL "$img" sh -ec '
+                export DEBIAN_FRONTEND=noninteractive
+                apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends ca-certificates >/dev/null
+                . /etc/os-release
+                printf "Types: deb\nURIs: %s\nSuites: %s\nComponents: main\nSigned-By: /etc/apt/keyrings/cue-media-engine.gpg\n" \
+                  "$APT_URL" "$VERSION_CODENAME" > /etc/apt/sources.list.d/cue-media-engine.sources
+                apt-get update -o Acquire::https::No-Cache=true 2>&1
+                apt-cache policy cue-media-engine
+              ') || { echo "$out"; echo "::error::apt-get update failed in $img"; exit 1; }
+            echo "$out"
+            if printf '%s\n' "$out" | grep -Eq '^(W|E): '; then
+              echo "::error::apt-get update in $img printed warnings or errors"; exit 1
+            fi
+            cand=$(printf '%s\n' "$out" | awk '/Candidate:/ {print $2}')
+            [ "$cand" = "$DEB_VERSION" ] || { echo "::error::in $img apt-cache policy cue-media-engine has candidate '$cand', expected $DEB_VERSION"; exit 1; }
+            echo "$img: candidate $cand"
+          done
