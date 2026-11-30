@@ -111,6 +111,41 @@ stay. `sudo apt purge cue-media-engine` also removes `.venv`, the compiled `__py
 `durations.json`, `resume.json`, `elevenlabs.key`, `media/`), and the user `cueme` is kept. Delete
 `/opt/cue-media-engine` by hand if you no longer need it.
 
+### Install from the apt repository
+The same packages are in a signed apt repository at `https://dl.cuemestage.com/apt`. Add it once; after that the machine
+installs and updates the player with `apt` like any other package. This needs an internet connection at install and update
+time (the plain download above does not). Run these five lines once (`sudo apt install wget` first if `wget` is missing):
+```
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo wget -O /etc/apt/keyrings/cue-media-engine.gpg https://dl.cuemestage.com/apt/cue-media-engine.gpg
+. /etc/os-release
+printf 'Types: deb\nURIs: https://dl.cuemestage.com/apt\nSuites: %s\nComponents: main\nSigned-By: /etc/apt/keyrings/cue-media-engine.gpg\n' "$VERSION_CODENAME" | sudo tee /etc/apt/sources.list.d/cue-media-engine.sources
+sudo apt update && sudo apt install cue-media-engine
+```
+The first line makes the folder for the key, the second downloads the repository's public key, the third and fourth write the
+sources entry for your Debian version (`bookworm` = 12, `trixie` = 13; the machine's architecture is picked by apt), and the
+last one installs. The install asks the same track cache question as above and starts the service.
+
+- **Updating:** `sudo apt update && sudo apt upgrade` installs a new version when there is one. As with the plain `.deb`, the
+  player is **not restarted**: run `sudo systemctl restart cue-media-engine` when it suits you (between shows).
+- **A specific version:** `apt list -a cue-media-engine` shows the versions in the repository;
+  `sudo apt install cue-media-engine=<version>` installs one of them (also to go back to an older one).
+- **Holding it:** `sudo apt-mark hold cue-media-engine` keeps the installed version through `apt upgrade` (for example for the
+  length of a tour); `sudo apt-mark unhold cue-media-engine` lets it update again.
+- **Removing the repository:** `sudo rm /etc/apt/sources.list.d/cue-media-engine.sources /etc/apt/keyrings/cue-media-engine.gpg`
+  and `sudo apt update`. The installed player stays; remove it as above if you want.
+
+Three things to know:
+1. **Upgrading Debian from 12 to 13:** the Debian 12 package works only with Debian 12's Python (3.11) and the Debian 13 one
+   only with Debian 13's (3.13). After the Debian upgrade the old package no longer fits, and `apt full-upgrade` would remove
+   it (your data in `/opt/cue-media-engine` stays). So change `bookworm` to `trixie` in
+   `/etc/apt/sources.list.d/cue-media-engine.sources` **before** upgrading Debian, and run
+   `sudo apt install cue-media-engine` again afterwards.
+2. **No automatic restart:** `apt upgrade` and `unattended-upgrades` install the new files but never restart the service, so
+   the running player keeps the old code until `sudo systemctl restart cue-media-engine`.
+3. **Same files:** the repository, the plain downloads above and the GitHub Releases carry the same files. The plain downloads
+   stay; use whichever suits the machine.
+
 **Building the package yourself** (needs Docker): `packaging/build-deb.sh --debian 12 --arch amd64` in a clone of the
 repository writes the `.deb` to `dist/deb/`. See `packaging/README.md`.
 
