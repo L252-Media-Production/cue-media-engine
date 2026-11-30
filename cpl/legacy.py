@@ -1568,6 +1568,7 @@ def health_report(force=False):
     pv = CFG["preview_device"]
     ri = warm.ram_info()
     last = COMP["last"]
+    lim = cache.limit_info()
     inp = {"starting": hs == "starting",
            "live": live,
            "preview": {"configured": bool(pv), "name": pv, "shown": outalias.shown(pv) if pv else pv, "present": (not pv) or DW.device_present(pv), "amber": bool(CFG["health_preview_amber"])},
@@ -1575,7 +1576,7 @@ def health_report(force=False):
            "companion": {"polled": last is not None, "silent_s": 0 if last is None else now - last, "host_found": getattr(osc_out, "found", None)},
            "disk": disk_reading(),
            "cache": {"measured": bool(ri and ri.get("tracks_total")), "full": bool(ri and ri.get("full")), "failing": bool(S.LAST_LOAD_ERR and clock.time() - S.LAST_LOAD_ERR[0] < 120),
-                     "used": cache.cache_bytes(), "limit": cache.limit_bytes(), "available": cache.mem_available()},
+                     "used": cache.cache_bytes(), "available": cache.mem_available(), "limit": lim["limit"], "by": lim["by"]},
            "uptime_s": max(0.0, now - _STARTED),
            "issues": ht if hs == "error" else ""}
     rep = healthm.compact(healthm.evaluate(inp))

@@ -128,6 +128,16 @@ def cache_amount(used, limit):
     return f"{max(0, used) / MB:,.0f} MB of {max(0, limit) / MB:,.0f} MB"
 
 
+CACHE_FULL = {        # the Track cache row when the cache is full, by the rule that sets its limit (cpl/cache.py limit_parts "by")
+    "share": "The track cache is full, so some tracks load when they start. Shorten the playlists, or raise cache_ram_pct in config.json "
+             "and restart if the machine has memory to spare.",
+    "spare": "The track cache is full at the most this machine can spare, so some tracks load when they start. Shorten the playlists.",
+    "setting": "The track cache is full at the old cache_mb setting in config.json, so some tracks load when they start. Remove cache_mb "
+               "(cache_ram_pct replaces it) and restart, or shorten the playlists.",
+    "fallback": "The track cache is full, so some tracks load when they start. Shorten the playlists.",
+}
+
+
 def check_cache(x):
     c = _check_cache(x)
     if x and x.get("limit"):
@@ -143,7 +153,7 @@ def _check_cache(x):
     if x.get("failing"):
         return _chk("cache", WARN, "A track could not be loaded into memory. See the track list for the file.")
     if x.get("full"):
-        return _chk("cache", WARN, "The track cache is full, so some tracks load when they start. Shorten the playlists, or raise cache_mb in config.json if the machine has memory to spare.")
+        return _chk("cache", WARN, CACHE_FULL.get(x.get("by"), CACHE_FULL["share"]))
     return _chk("cache", OK)
 
 

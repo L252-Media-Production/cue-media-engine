@@ -47,7 +47,7 @@ CFG = {
     "audio_device": None,            # exact device name; devices are printed at startup
     "download_folder": "Downloads",  # library folder that "Download from a link" saves into
     "download_format": "flac",       # flac | mp3 | wav
-    "cache_mb": 768,                 # RAM for decoded tracks (a stereo minute is ~11 MB); the focus playlist is kept warm
+    "cache_ram_pct": 25,             # share of the machine's RAM for decoded tracks, percent, 10..90 (cpl/cache.py limit_parts); config.json only, read at start. Replaces cache_mb (2.9.1)
     "storage_limit": None,           # cap on the library size: "10GB", "500MB" or "50%" of the disk. null = no cap
     "storage_reserve": "1GB",        # always keep this much of the disk free (uploads are refused below it)
     "mirror_enabled": False,         # the mirror output is off unless this is switched on (Settings)

@@ -25,14 +25,25 @@ _gen = 0                        # bumped when the output device changes: cached 
 _big = {}                       # path -> decoded bytes of a track larger than the whole limit: played without caching (2.8.1), never warmed
 
 
-# ---------------------------------------------------------------- the limit (2.8.1)
-# What the cache may hold is the SMALLEST of: the cache_mb setting, 25 % of the machine's RAM, and the RAM minus 1 GB (so something always
-# stays for the system). The machine's RAM is MemTotal of /proc/meminfo (Linux), else os.sysconf (macOS), else unknown: then only cache_mb counts.
+# ---------------------------------------------------------------- the limit (2.8.1, share from config.json since 2.9.1)
+# What the cache may hold is the SMALLER of: cache_ram_pct percent of the machine's RAM (config.json, default 25, 10 to 90) and the RAM
+# minus a reserve for the system (1 GB, or 2 GB when the share is above 25 %). The machine's RAM is MemTotal of /proc/meminfo (Linux),
+# else os.sysconf (macOS), else unknown (Windows): then FALLBACK_MB. The old cache_mb setting is no longer a default; a config.json that
+# still has it is honoured as an extra upper bound (one WARNING: deprecated). The value is read from CFG each time the limit is computed.
 MIB, GIB = 1048576, 1024 ** 3
 BPS = 48000 * 2 * 2                             # decoded bytes per second at the mixer's fixed format (cpl/devices.py: 48 kHz, 16-bit, stereo)
-RAM_SHARE, RAM_RESERVE, LIMIT_FLOOR = 0.25, GIB, 64 * MIB
+PCT_DEFAULT, PCT_MIN, PCT_MAX = 25, 10, 90      # cache_ram_pct: the default and the allowed range (outside: clamped)
+RAM_RESERVE, RAM_RESERVE_BIG, LIMIT_FLOOR = GIB, 2 * GIB, 64 * MIB     # the reserve is RAM_RESERVE_BIG when the share is above PCT_DEFAULT
+FALLBACK_MB = 768                               # the limit where the machine's RAM is not known and config.json has no cache_mb (the old default)
 MEMINFO = "/proc/meminfo"
 _mach = {"path": MEMINFO, "sysconf": True}     # tests point "path" at a fake meminfo file (set_machine); "total" is read once
+_said = set()                                   # config problems already logged (one line each, not one per tick)
+
+
+def _say_once(key, msg):
+    if key not in _said:
+        _said.add(key)
+        print(msg, flush=True)
 
 
 def read_meminfo(path=MEMINFO):
@@ -58,17 +69,48 @@ def machine_total(path=MEMINFO, sysconf=True):
     return None
 
 
-def limit_parts(setting_mb, total):
-    """The three rules and the result: {setting, share, spare, limit, by}. share / spare are None when the RAM is not known."""
+def ram_pct(v):
+    """cache_ram_pct checked: a whole percent from PCT_MIN to PCT_MAX. Outside the range it is clamped, anything that is not a number
+    is PCT_DEFAULT; either is logged once."""
     try:
-        setting = int(max(64.0, float(setting_mb)) * MIB)
-    except (TypeError, ValueError):
-        setting = 768 * MIB
-    share = int(total * RAM_SHARE) if total else None
-    spare = int(total - RAM_RESERVE) if total else None
-    cands = [("setting", setting)] + ([("share", share), ("spare", spare)] if total else [])
+        if isinstance(v, bool):
+            raise TypeError
+        p = int(round(float(v)))
+    except (TypeError, ValueError, OverflowError):
+        _say_once(("pct", repr(v)), f"config.json: cache_ram_pct {v!r} is not a number; the track cache uses {PCT_DEFAULT} % of the RAM")
+        return PCT_DEFAULT
+    q = min(PCT_MAX, max(PCT_MIN, p))
+    if q != p:
+        _say_once(("pct", repr(v)), f"config.json: cache_ram_pct {v!r} is outside {PCT_MIN} to {PCT_MAX}; the track cache uses {q} % of the RAM")
+    return q
+
+
+def legacy_bytes(cache_mb):
+    """The old cache_mb setting in bytes (64 MB at least), or None when it is absent or not a number."""
+    if cache_mb is None:
+        return None
+    try:
+        if isinstance(cache_mb, bool):
+            raise TypeError
+        return int(max(64.0, float(cache_mb)) * MIB)
+    except (TypeError, ValueError, OverflowError):
+        _say_once(("mb", repr(cache_mb)), f"config.json: cache_mb {cache_mb!r} is not a number and is ignored (cache_ram_pct replaces it)")
+        return None
+
+
+def limit_parts(pct, total, cache_mb=None):
+    """The rules and the result: {pct, share, spare, reserve, setting, limit, by}. share / spare are None when the RAM is not known; setting is
+    the legacy cache_mb in bytes or None. by = which rule sets the limit: "share", "spare", "setting" (legacy cache_mb) or "fallback"."""
+    pct = ram_pct(pct)
+    reserve = RAM_RESERVE_BIG if pct > PCT_DEFAULT else RAM_RESERVE
+    share = total * pct // 100 if total else None
+    spare = int(total - reserve) if total else None
+    setting = legacy_bytes(cache_mb)
+    cands = ([("share", share), ("spare", spare)] if total else []) + ([("setting", setting)] if setting is not None else [])
+    if not cands:
+        cands = [("fallback", FALLBACK_MB * MIB)]
     by, lim = min(cands, key=lambda c: c[1])
-    return {"setting": setting, "share": share, "spare": spare, "limit": max(LIMIT_FLOOR, lim), "by": by}
+    return {"pct": pct, "share": share, "spare": spare, "reserve": reserve, "setting": setting, "limit": max(LIMIT_FLOOR, lim), "by": by}
 
 
 def set_machine(path=MEMINFO, sysconf=True):
@@ -83,9 +125,18 @@ def machine_ram():
     return _mach["total"]
 
 
+def limit_info():
+    """limit_parts for the current config.json and machine. A cache_mb left in config.json is honoured as a cap and logged once."""
+    legacy = CFG.get("cache_mb")
+    if legacy is not None:
+        _say_once(("legacy", repr(legacy)), f"WARNING: config.json has cache_mb ({legacy!r}), which is deprecated: it still caps the track cache, "
+                                            "but cache_ram_pct (percent of the RAM, default 25) replaces it. Remove cache_mb and restart.")
+    return limit_parts(CFG.get("cache_ram_pct", PCT_DEFAULT), machine_ram(), legacy)
+
+
 def limit_bytes():
     """The most the track cache holds (bytes)."""
-    return limit_parts(CFG["cache_mb"], machine_ram())["limit"]
+    return limit_info()["limit"]
 
 
 def mem_available():
