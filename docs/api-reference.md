@@ -100,3 +100,23 @@ Errors: `{ok: false, kind, error, level, retry_s, perm}`; `kind` is `no_key`, `i
 **Replace.** Only for a file in `GENERATED`, with the same extension, and not while it is on a deck, pending or previewing. The file is swapped atomically; `cache_drop` (RAM cache, trimmed copies, meter and ducking data), `DURS.pop`; the waveform, format check, loudness and file information are keyed by size and mtime and are measured again; the trims and trigger points on that track are cleared in every playlist; playlist entries are kept.
 
 **Test hook.** `CP_TEST_ELEVENLABS=<folder>` (inert unless set) replaces `transport` with a fake that reads `<folder>/fake.json` and appends each call (without the key) to `calls.jsonl`. Used by `tests/api/test_elevenlabs_api.py` and `tests/test_elevenlabs_ui.py`; `tests/engine/test_elevenlabs.py` replaces `transport` in-process.
+
+## Update notice (2.9.2)
+
+`GET /api/update` (read-only, polled by the page at load and then once an hour):
+`{"enabled": bool, "installed": "2.9.1", "latest": "2.9.2" | null, "available": bool, "checked": "<ISO UTC>" | null, "release_url": "https://…" | null}`.
+`enabled` is config.json `update_check`; `latest` is the version in the last usable answer (null before one); `available` is true only when
+`latest` is a higher plain `X.Y.Z` than `installed` (numeric compare, `2.9.10` > `2.9.9`; a pre-release such as `2.9.2~rc1` or `-rc1` on either
+side never counts); `checked` is when that answer was read; `release_url` is given only with `available` and is always `https`. Not part of
+`/api/state`, `snapshot()`, Health or the Companion variables.
+
+Source: `cpl/updatecheck.py` (`Checker`, started by `main()` as `legacy.UPDATE`, on its own daemon thread named `updatecheck`). It fetches
+`https://dl.cuemestage.com/cue-media-engine/latest/latest.json`, whose shape is written by `packaging/stage-download-tree.py`:
+`{"version", "published", "release_url", "files": {"debian<12|13>_<arch>": {"url", "sha256", "size"}}}`; only `version` and `release_url`
+are read. Request: GET, headers `User-Agent: CueME/<APP_VERSION>` and `Accept: application/json` only, timeout 10 s, body at most 64 KB,
+`Content-Type: application/json` only. Schedule: first a random 1 to 10 minutes after start, then every 24 hours from that slot; a failed slot is
+retried once after 1 hour; the request waits 5 s while a track is being started (`S.pending`). Failures (DNS, network, timeout, HTTP status,
+content type, size, JSON, version, release_url) are logged as one `Update check [debug]: …` line per kind per day and are otherwise silent.
+A `release_url` that is not `https` (e.g. `javascript:` or `http:`) makes the whole answer unusable; the page checks the link again before
+using it. Test hook (inert unless set): `CP_TEST_UPDATE_URL=<url>` replaces the address (http allowed, e.g. a local server). The test instance
+of `tests/harness/instance.py` sets `update_check: false`. Tests: `tests/engine/test_update_check.py`.

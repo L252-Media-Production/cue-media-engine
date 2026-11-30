@@ -35,9 +35,17 @@ and port can instead be changed from ⚙ Settings on the web page, which updates
   "ffmpeg_cores": 2,
   "ffmpeg_nice": 10,
   "import_convert": true,
-  "import_normalise": true
+  "import_normalise": true,
+  "update_check": true
 }
 ```
+`update_check` (default `true`) is the update notice: once a day the player asks `https://dl.cuemestage.com/cue-media-engine/latest/latest.json`
+whether a newer release exists and, if so, shows **Update available: X** under the version at the bottom of Settings (a link to the release
+notes). Notice only: it never downloads, installs or restarts anything, and it does not change the status light or anything Companion sees.
+The request is one plain HTTPS GET whose only identification is the `User-Agent` `CueME/<version>`: no host name, ID, library or playlist data.
+The first request is a random 1 to 10 minutes after start, then every 24 hours (a failed one is tried once more after an hour); a machine
+without internet simply never shows the line, with no error. Set it to `false` and restart the player to switch the request off completely.
+It is set only here (no Settings control). How to install an update: [Install and run](Install-and-Run.md).
 `cache_ram_pct` is the share of the machine's RAM, in percent from 10 to 90 (default 25), that may hold decoded tracks; see
 [Install and run](Install-and-Run.md) for how the limit is worked out. It is set only here: edit the file and restart the player.
 It replaces `cache_mb`, which is no longer used as a setting: a `config.json` that still has `cache_mb` keeps it as an extra cap
