@@ -2,6 +2,10 @@
 
 Newest first. The player (`player.py` + `static/`) and the Companion module share the major.minor version; the module warns when they differ.
 
+## 2.9.2 (in progress)
+
+- **Packaging: the `.deb` files are also published at dl.cuemestage.com:** when a Release is published on GitHub, the new workflow `publish-downloads.yml` copies its files to `https://dl.cuemestage.com/cue-media-engine/`: `releases/<version>/` keeps every version with its original file names and `SHA256SUMS`, and for a final (not pre-release) version `latest/` has the four packages with no version in the name (`cue-media-engine_debian<12|13>_<arch>.deb`), their `SHA256SUMS` and `latest.json`. So a machine can install with `wget` and `sudo apt install` (wiki page *Install and run*). The GitHub Release keeps the same files; the packages themselves and the player do not change. Tests: `tests/test_download_tree.py`.
+
 ## 2.9.1 (2026-11-30, release candidate v2.9.1-rc2)
 
 Web page, deploy scripts, track cache limit and packaging: no audio change (the audio spec is unchanged). APP_VERSION is 2.9.1; the Companion module is 2.9.1 too, version aligned, nothing else changed.

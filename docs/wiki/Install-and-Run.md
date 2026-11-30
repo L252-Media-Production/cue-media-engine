@@ -48,9 +48,24 @@ For Debian 12 (bookworm) and 13 (trixie), on amd64 (a NUC or PC) and arm64 (a 64
 every Python package it needs, so the machine needs **no internet connection** to install it (apt only needs `python3`,
 `python3-venv`, `ffmpeg`, `alsa-utils` and `adduser`, which are usually there or on the install medium).
 
-1. From the project's **Releases** page, download the file for your Debian version and architecture, for example
-   `cue-media-engine_2.9.1_debian12_amd64.deb`, and `SHA256SUMS`. (`dpkg --print-architecture` and `cat /etc/debian_version`
-   tell you which one.)
+1. Download the file for your Debian version and architecture. The latest release is always at the same address, with no
+   version in the file name:
+   ```
+   wget -O /tmp/cueme.deb https://dl.cuemestage.com/cue-media-engine/latest/cue-media-engine_debian<12|13>_<arch>.deb
+   sudo apt install /tmp/cueme.deb
+   ```
+   (`dpkg --print-architecture` and `cat /etc/debian_version` tell you which one.) Or let the machine pick the file itself:
+   ```
+   . /etc/os-release
+   f=cue-media-engine_debian${VERSION_ID}_$(dpkg --print-architecture).deb
+   wget -O /tmp/$f https://dl.cuemestage.com/cue-media-engine/latest/$f
+   sudo apt install /tmp/$f
+   ```
+   Both install right away (the question in step 3 comes up). Next to the packages are `latest/SHA256SUMS` (with these same
+   file names) and `latest/latest.json` (the version, the date and each file's address, SHA-256 and size). Older versions stay
+   at `https://dl.cuemestage.com/cue-media-engine/releases/<version>/` with their original file names, and the project's
+   **Releases** page on GitHub keeps the same files, for example `cue-media-engine_2.9.1_debian12_amd64.deb` and
+   `SHA256SUMS`.
 2. Check the download: `sha256sum -c SHA256SUMS --ignore-missing` must print `OK` for your file.
 3. Install: `sudo apt install ./cue-media-engine_2.9.1_debian12_amd64.deb` (the `./` matters). A first install can ask one
    question, the share of the machine's RAM for the track cache (10 to 90 %, default 25; see the track cache notes below). Press
