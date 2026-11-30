@@ -150,11 +150,7 @@ class DuckLoop(EngineCase):
         P = self.P
         P.CFG.update(duck_attack_ms=self.ATTACK, duck_release_ms=self.RELEASE, duck_ratio=6.0, duck_threshold_db=-30.0, duck_hold=False, top_track_pct=100)
         await self.load("bg.wav", "dc.wav")
-        for _ in range(60):                                                   # the level key of a loaded track is worked out in the background
-            if str(P.LIB / "dc.wav") in P._key:
-                break
-            await asyncio.sleep(0.05)
-        self.assertIn(str(P.LIB / "dc.wav"), P._key, "the ducking key of the top track was not worked out")
+        await self.wait_key("dc.wav")                                         # the level key of a loaded track is worked out in the background
         self.real_sleep = asyncio.sleep
 
         async def fake_sleep(delay, *a, **k):                                 # one duck-loop iteration = 10 ms of fake time and one turn of the event loop
@@ -225,11 +221,9 @@ class DuckLoop(EngineCase):
         P.scan_library()
         P.DURS["late.wav"] = (0, 0, 2.0)
         await self.load("late.wav")
-        for _ in range(60):
-            if str(P.LIB / "late.wav") in P._key:
-                break
-            await asyncio.sleep(0.05)
+        await self.wait_key("late.wav")                                       # real time: asyncio.sleep is the fake-clock step here (2.9.1 waited ~2 ms and lost the race on Linux)
         await self.arm(top=(1, 1))
+        self.assertIsNotNone(P.DUCK["curve"], "the real ducking curve is in use from the start (not the fixed dip of a late analysis)")
         first_dip = None
         for k in range(1, 80):
             await self.pump(1)

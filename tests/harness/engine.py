@@ -14,6 +14,8 @@ from harness.appload import load_app            # noqa: E402
 from harness.instance import PROJECT            # noqa: E402
 
 # Which module holds the code a test patches / calls. Today everything is in cpl.legacy; a split step that moves a name edits its line here.
+_REAL_SLEEP = asyncio.sleep      # taken at import: a test may replace asyncio.sleep with a fake-clock step (test_ducking_math.DuckLoop); waits for work on a thread must still take real time
+
 MODULE_OF = {"request_loudness": "cpl.loudness", "loud_pending": "cpl.loudness", "request_warm": "cpl.warm", "_warm_loop": "cpl.warm"}      # the module that CALLS the function (plan 4.4); a name that is not listed is still in cpl.legacy
 HOOK_LISTS = {"request_warm": "on_change", "request_loudness": "on_save"}     # a function that bump() / save() reach only through a hook list (cpl.state): patch() replaces its entry there too
 
@@ -123,6 +125,16 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
     async def load(self, *names):
         for n in names:
             await self.P.ensure_loaded(str(self.P.LIB / n))
+
+    async def wait_key(self, name, timeout=5.0):
+        """Wait until the ducking key of library file `name` is worked out. It runs on an executor thread after the load, which the fake clock
+        does not drive, so this waits in REAL time (also when the test has replaced asyncio.sleep) and fails the test if the key never arrives:
+        without it Play on Top uses the fixed dip until the late analysis is done."""
+        path = str(self.P.LIB / name)
+        end = real_time.monotonic() + timeout
+        while path not in self.P._key and real_time.monotonic() < end:
+            await _REAL_SLEEP(0.005)
+        self.assertIn(path, self.P._key, f"the ducking key of {name} was not worked out within {timeout} s")
 
     def at(self, seconds, tick=True):
         """Set the fake clock to start + seconds and run one tick of the player."""
