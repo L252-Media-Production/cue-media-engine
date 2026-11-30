@@ -1,6 +1,7 @@
 """2.8.1 track cache limit, in-process with the fake clock and fake /proc/meminfo files.
 
-The limit is the smallest of cache_mb, 25 % of the machine's RAM and the RAM minus 1 GB; least recently used tracks are dropped first, but never a
+The limit is the smallest of cache_mb, 25 % of the machine's RAM and the RAM minus 1 GB (2.9.1: cache_mb is a legacy cap that a config.json may still
+carry, the share is cache_ram_pct: tests/engine/test_cache_ram_pct.py; the tests here set cache_mb to get small limits); least recently used tracks are dropped first, but never a
 track that is playing (or fading), the track that follows the live one, the cue while something plays, the live track's trigger targets or the
 previewed file. A track larger than the whole limit plays without being cached (one WARNING); a MemoryError sheds what is not in use and tries again.
 Decoded audio is 48 kHz / 16-bit / stereo = 192,000 bytes per second; the test WAVs are 22.05 kHz mono and are converted on load.
@@ -65,13 +66,14 @@ class LimitRules(CacheCase):
         for setting, gib, want, by in [(12288, 4, 1 * GIB, "share"), (12288, 16, 4 * GIB, "share"), (12288, 31, int(31 * GIB * 0.25), "share"),
                                        (768, 4, 768 * MIB, "setting"), (768, 31, 768 * MIB, "setting"), (2048, 2, 512 * MIB, "share"),
                                        (100000, 1.2, int(0.2 * GIB), "spare")]:
-            r = lp(setting, int(gib * GIB))
+            r = lp(25, int(gib * GIB), setting)
             self.assertEqual((r["limit"], r["by"]), (want, by), (setting, gib, r))
 
     def test_floor_and_bad_setting(self):
-        self.assertEqual(self.cache.limit_parts(10, None)["limit"], 64 * MIB)        # the old 64 MB floor of cache_mb
-        self.assertEqual(self.cache.limit_parts(100000, int(0.5 * GIB))["limit"], 64 * MIB)
-        self.assertEqual(self.cache.limit_parts("nonsense", None)["limit"], 768 * MIB)
+        self.assertEqual(self.cache.limit_parts(25, None, 10)["limit"], 64 * MIB)        # the old 64 MB floor of cache_mb
+        self.assertEqual(self.cache.limit_parts(25, int(0.5 * GIB), 100000)["limit"], 64 * MIB)
+        with self.quiet():
+            self.assertEqual(self.cache.limit_parts(25, None, "nonsense")["limit"], 768 * MIB)      # ignored (logged): the 768 MB fallback
 
     def test_read_from_meminfo(self):
         for gib in (4, 16, 31):

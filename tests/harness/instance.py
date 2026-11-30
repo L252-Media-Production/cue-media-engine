@@ -100,7 +100,7 @@ class Instance:
         (w / "media" / "library").mkdir(parents=True)
         self.manifest = libgen.generate(w / "media" / "library", ffmpeg_files=not self.wav_only)
         cfg = {"http_port": self.port, "osc_in_port": self.osc_port, "companion_host": "127.0.0.1", "companion_osc_port": self.sink_port,
-               "resume_on_start": False, "storage_limit": None, "storage_reserve": "100MB", "cache_mb": 256}
+               "resume_on_start": False, "storage_limit": None, "storage_reserve": "100MB", "cache_ram_pct": 10}
         cfg.update(self.extra)
         cfg.update(json.loads(os.environ.get("CPTEST_EXTRA_CONFIG") or "{}"))         # e.g. CPTEST_EXTRA_CONFIG='{"ffmpeg_path": "/nope/ffmpeg"}' runs the whole suite without ffmpeg (CLAUDE.md Testing step 5)
         (w / "config.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")

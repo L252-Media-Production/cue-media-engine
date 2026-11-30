@@ -5,7 +5,7 @@ Conventions (docs/split-plan.md 4.4): anything a test replaces is replaced on th
 `self.mod_of(name)` says which module that is today (everything is still in cpl.legacy; later split steps change ONE table, MODULE_OF, not the tests).
 Time: `self.at(seconds)` sets the fake clock to (start + seconds) exactly and runs one tick(); use binary fractions (0.25, 0.5 ...) for exact values.
 """
-import asyncio, os, shutil, sys, tempfile, time as real_time, unittest, wave
+import asyncio, json, os, shutil, sys, tempfile, time as real_time, unittest, wave
 from pathlib import Path
 
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -47,12 +47,13 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
     WATCHDOG = False       # THE explicit test hook: engine tests run with the watchdog off (never the shipped default, which is on: tests/engine/test_health_defaults.py); a test class that needs it sets WATCHDOG = True
     LIB = {"a.wav": 12, "b.wav": 12, "c.wav": 12}      # name -> seconds (silence) or (seconds, dc_value) or (seconds, dc_value, rate, channels)
     PLAYLISTS = [{"name": "A", "tracks": ["a.wav", "b.wav", "c.wav"]}]
+    CONFIG = {}            # extra keys for the test's config.json, read when the app copy is imported (like a real install's file)
 
     async def asyncSetUp(self):
         self._argv = list(sys.argv)
         self.dir = Path(tempfile.mkdtemp(prefix="engtest-"))
         (self.dir / "media" / "library").mkdir(parents=True)
-        (self.dir / "config.json").write_text('{"http_port": 18192, "osc_in_port": 18193}')
+        (self.dir / "config.json").write_text(json.dumps({"http_port": 18192, "osc_in_port": 18193, **self.CONFIG}))
         copy_app(self.dir, PROJECT)
         self.secs = {}
         for name, spec in self.LIB.items():

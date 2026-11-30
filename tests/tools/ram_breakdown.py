@@ -5,8 +5,8 @@
 Reads (never writes) config.json, state.json, playlists.json and durations.json from the install folder, lists media/library, and
 prints, per file type: the files, their size on disk, their length, and the size of the decoded audio the player keeps in RAM
 (48 kHz, 16-bit, stereo = 192,000 bytes per second, whatever the file is), with the factor decoded / on disk. Then the cache limits:
-cache_mb, the machine's RAM (/proc/meminfo MemTotal) and the limit the player uses (the smallest of cache_mb, 25 % of the RAM and the
-RAM minus 1 GB). With --url it also asks the running player for its process memory and what the cache holds now (GET /api/state, read only).
+cache_ram_pct, the machine's RAM (/proc/meminfo MemTotal) and the limit the player uses (the smaller of cache_ram_pct % of the RAM and the
+RAM minus 1 GB, or 2 GB above 25 %; a legacy cache_mb is an extra cap). With --url it also asks the running player for its process memory and what the cache holds now (GET /api/state, read only).
 
 Standard library only, and it imports nothing from the player, so it can be run with the system python3 while the player runs.
 A file whose length is not in durations.json yet is measured here (WAV header, or ffprobe when it is on the PATH), else counted as unknown.
@@ -16,7 +16,7 @@ from pathlib import Path
 
 BPS = 48000 * 2 * 2                 # bytes per second of decoded audio in the player (cpl/devices.py: 48000 Hz, 16-bit, stereo)
 MIB, GIB = 1048576, 1024 ** 3
-SHARE, RESERVE, FLOOR = 0.25, GIB, 64 * MIB     # keep in step with cpl/cache.py (limit_parts)
+PCT, PCT_MIN, PCT_MAX, FLOOR, FALLBACK = 25, 10, 90, 64 * MIB, 768 * MIB     # keep in step with cpl/cache.py (limit_parts)
 AUDIO_EXT = {".wav", ".mp3", ".ogg", ".flac"}
 
 
@@ -84,7 +84,7 @@ def main():
     lib = base / "media" / "library"
     if not lib.is_dir():
         sys.exit(f"no media/library in {base}")
-    cfg = {"cache_mb": 768}
+    cfg = {"cache_ram_pct": PCT}
     cfg.update(read_json(base / "config.json"))
     cfg.update({k: v for k, v in read_json(base / "state.json").items() if k == "cache_mb"})
     durs = {k: v[2] for k, v in read_json(base / "durations.json").items() if isinstance(v, list) and len(v) == 3}
@@ -135,15 +135,24 @@ def main():
         print(f"{len(unknown)} file(s) have no known length; they are not in the decoded figures.")
 
     total, avail = machine_ram()
-    setting = max(64.0, float(cfg.get("cache_mb") or 768)) * MIB
-    parts = [("cache_mb setting", setting)]
+    try:
+        pct = min(PCT_MAX, max(PCT_MIN, int(round(float(cfg.get("cache_ram_pct"))))))
+    except (TypeError, ValueError, OverflowError):
+        pct = PCT
+    reserve = 2 * GIB if pct > PCT else GIB
+    parts = []
     if total:
-        parts += [("25 % of the RAM", int(total * SHARE)), ("RAM minus 1 GB", total - RESERVE)]
-    name, lim = min(parts, key=lambda x: x[1])
+        parts += [(f"{pct} % of the RAM", total * pct // 100), (f"RAM minus {reserve // GIB} GB", total - reserve)]
+    if cfg.get("cache_mb") is not None:
+        try:
+            parts.append(("legacy cache_mb", max(64.0, float(cfg["cache_mb"])) * MIB))
+        except (TypeError, ValueError):
+            pass
+    name, lim = min(parts or [("fallback (RAM unknown)", FALLBACK)], key=lambda x: x[1])
     lim = max(FLOOR, lim)
     print(f"\nMachine RAM: {mb(total)}" + (f" (available now {mb(avail)})" if avail else ""))
-    print(f"cache_mb: {cfg.get('cache_mb')}  ->  {mb(setting)}")
-    for n, v in parts[1:]:
+    print(f"cache_ram_pct: {cfg.get('cache_ram_pct')}  ->  {pct} %" + (f"   cache_mb (deprecated): {cfg.get('cache_mb')}" if cfg.get("cache_mb") is not None else ""))
+    for n, v in parts:
         print(f"{n}: {mb(v)}")
     print(f"Track cache limit (smallest of the above): {mb(lim)}  [set by: {name}]")
     print(f"Warm-up fills up to: {mb(max(0.8 * lim, lim - 512 * MIB))}; playlist audio to decode: {mb(tot['pl_secs'] * BPS)}"

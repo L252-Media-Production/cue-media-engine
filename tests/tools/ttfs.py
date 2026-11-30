@@ -93,7 +93,7 @@ def one_run(rev, mode, target, libcache, delay, python):
         link_tree(libcache, work / "media" / "library")
         port, osc, sink = free_port(), free_port(), free_port()
         (work / "config.json").write_text(json.dumps({"http_port": port, "osc_in_port": osc, "companion_host": "127.0.0.1", "companion_osc_port": sink,
-                                                      "resume_on_start": False, "storage_limit": None, "storage_reserve": "100MB", "cache_mb": 768}))
+                                                      "resume_on_start": False, "storage_limit": None, "storage_reserve": "100MB", "cache_mb": 768}))   # the same budget for every revision compared (2.9.1+ honour it as a legacy cap)
         ids = A_IDS + ["B/long15.mp3", "B/short3.wav"]
         (work / "playlists.json").write_text(json.dumps({"version": 2, "known": ids, "playlists": [{"name": "A", "tracks": A_IDS}, {"name": "B", "tracks": ["B/long15.mp3", "B/short3.wav"]}]}))
         env = {**os.environ, "SDL_AUDIODRIVER": "dummy", "PYGAME_HIDE_SUPPORT_PROMPT": "1", "PYTHONUNBUFFERED": "1", "TTFS_WARM": mode}
