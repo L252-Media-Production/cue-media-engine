@@ -1,0 +1,188 @@
+# Publish the .deb files of a GitHub Release to dl.cuemestage.com (a Cloudflare R2 bucket; packaging/README.md, "Downloads").
+#   - release published: JC clicking "Publish" on the draft that deb.yml made is the gate. A draft does not trigger this.
+#     Such a run uses this file as it is at the released tag's commit.
+#   - workflow_dispatch with a tag: (re-)publish an existing, published Release (works only once this file is on main).
+# The source of truth stays GitHub: the Release's files are downloaded and checked, packaging/stage-download-tree.py stages the
+# tree, and the job only uploads that tree (aws s3 cp per file; it never deletes anything in the bucket).
+# Configuration: secrets R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY; variables R2_BUCKET and DL_BASE_URL (optional).
+# Action SHA as in deb.yml.
+name: Publish downloads
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, e.g. v2.9.1"
+        required: true
+      overwrite:
+        description: "Replace releases/<version>/ if it is already in the bucket"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: publish-downloads
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish to R2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+      OVERWRITE: ${{ github.event_name == 'workflow_dispatch' && inputs.overwrite || false }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Check the configuration
+        env:
+          # only whether each secret is set, never its value
+          HAS_R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID != '' }}
+          HAS_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
+          HAS_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY != '' }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          DL_BASE_URL: ${{ vars.DL_BASE_URL }}
+        run: |
+          missing=""
+          [ "$HAS_R2_ACCOUNT_ID" = true ] || missing="$missing secret:R2_ACCOUNT_ID"
+          [ "$HAS_R2_ACCESS_KEY_ID" = true ] || missing="$missing secret:R2_ACCESS_KEY_ID"
+          [ "$HAS_R2_SECRET_ACCESS_KEY" = true ] || missing="$missing secret:R2_SECRET_ACCESS_KEY"
+          [ -n "$R2_BUCKET" ] || missing="$missing variable:R2_BUCKET"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing configuration (Settings > Secrets and variables > Actions):$missing"
+            exit 1
+          fi
+          printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$' \
+            || { echo "::error::tag '$TAG' is not vX.Y.Z or vX.Y.Z-rcN"; exit 1; }
+          base=${DL_BASE_URL:-https://dl.cuemestage.com}
+          base=${base%/}
+          version=$(printf '%s' "${TAG#v}" | sed -E 's/-rc([0-9]+)$/~rc\1/')   # the package version, as build-in-container.sh makes it
+          {
+            echo "DL_BASE_URL=$base"
+            echo "DEB_VERSION=$version"
+          } >> "$GITHUB_ENV"
+          echo "tag $TAG, package version $version, base URL $base, overwrite $OVERWRITE"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          EV_PRERELEASE: ${{ github.event.release.prerelease }}
+          EV_URL: ${{ github.event.release.html_url }}
+          EV_PUBLISHED: ${{ github.event.release.published_at }}
+        run: |
+          if [ "$EVENT" = release ]; then
+            pre=$EV_PRERELEASE; url=$EV_URL; published=$EV_PUBLISHED
+          else
+            info=$(gh release view "$TAG" --repo "$REPO" --json isDraft,isPrerelease,url,publishedAt)
+            if [ "$(printf '%s' "$info" | jq -r .isDraft)" = true ]; then
+              echo "::error::Release $TAG is still a draft: publish it first (that is the gate)"
+              exit 1
+            fi
+            pre=$(printf '%s' "$info" | jq -r .isPrerelease)
+            url=$(printf '%s' "$info" | jq -r .url)
+            published=$(printf '%s' "$info" | jq -r .publishedAt)
+          fi
+          case "$pre" in true|false) ;; *) echo "::error::cannot tell whether $TAG is a pre-release"; exit 1 ;; esac
+          if [ "$pre" = false ] && [ "${TAG#*-rc}" != "$TAG" ]; then
+            echo "::error::$TAG is an rc tag but its Release is not marked as a pre-release: mark it, latest/ is only for final releases"
+            exit 1
+          fi
+          {
+            echo "PRERELEASE=$pre"
+            echo "RELEASE_URL=$url"
+            echo "PUBLISHED=$published"
+          } >> "$GITHUB_ENV"
+          echo "pre-release: $pre ($( [ "$pre" = false ] && echo 'latest/ will be written' || echo 'releases/ only' ))"
+
+      - name: Download and check the release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir assets
+          # the frozen requirements are named <package>.requirements.frozen.txt, hence the leading *
+          gh release download "$TAG" --repo "$REPO" --dir assets \
+            --pattern '*.deb' --pattern SHA256SUMS --pattern '*requirements.frozen*'
+          cd assets
+          ls -l
+          sha256sum -c SHA256SUMS
+
+      - name: Stage the download tree
+        run: |
+          latest=""
+          [ "$PRERELEASE" = false ] && latest="--latest"
+          python3 packaging/stage-download-tree.py --assets assets --out staged --version "$DEB_VERSION" \
+            --base-url "$DL_BASE_URL" --release-url "$RELEASE_URL" --published "$PUBLISHED" $latest
+          cat staged/cache-control.json
+
+      - name: Upload to R2
+        # The secrets are given to this step only, as environment variables; nothing here echoes them.
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          AWS_DEFAULT_REGION: auto
+          # AWS CLI 2.23+ adds CRC checksums to every request and checks them on responses by default; R2 rejects or does not
+          # return those, so uploads fail. Only send/check checksums when an operation requires them.
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          set -euo pipefail
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          prefix="cue-media-engine/releases/${DEB_VERSION}/"
+          count=$(aws s3api list-objects-v2 --endpoint-url "$endpoint" --bucket "$R2_BUCKET" --prefix "$prefix" \
+                    --max-keys 1 --query 'KeyCount' --output text)
+          if [ "$count" != 0 ] && [ "$count" != None ]; then
+            if [ "$OVERWRITE" = true ]; then
+              echo "$prefix is already in the bucket: overwriting (overwrite: true)"
+            else
+              echo "::error::$prefix is already in the bucket. Released files are immutable; run the workflow by hand with overwrite: true to replace them."
+              exit 1
+            fi
+          fi
+          # cache-control.json lists the files in upload order (releases/, then latest/, latest.json last)
+          jq -r 'to_entries[] | [.key, .value.cache_control, .value.content_type] | @tsv' staged/cache-control.json > upload-plan.tsv
+          while IFS=$'\t' read -r key cc ct; do
+            echo "upload $key"
+            aws s3 cp --endpoint-url "$endpoint" --only-show-errors --no-progress \
+              --cache-control "$cc" --content-type "$ct" "staged/$key" "s3://$R2_BUCKET/$key"
+          done < upload-plan.tsv
+
+      - name: Verify the public URLs
+        run: |
+          set -uo pipefail
+          hint="If every URL fails, the bucket's custom domain ($DL_BASE_URL) is probably not connected or not public yet."
+          fail=0
+          while IFS=$'\t' read -r key _; do
+            if curl -fsSIL -o /dev/null "$DL_BASE_URL/$key?v=$GITHUB_RUN_ID"; then
+              echo "200 $DL_BASE_URL/$key"
+            else
+              echo "::error::not reachable: $DL_BASE_URL/$key"
+              fail=1
+            fi
+          done < upload-plan.tsv
+          [ "$fail" = 0 ] || { echo "::error::$hint"; exit 1; }
+          if [ "$PRERELEASE" = false ]; then
+            json="$DL_BASE_URL/cue-media-engine/latest/latest.json?v=$GITHUB_RUN_ID"
+            curl -fsSL -H 'Cache-Control: no-cache' -o latest.json "$json" \
+              || { echo "::error::cannot download $json. $hint"; exit 1; }
+            got=$(jq -r .version latest.json)
+            [ "$got" = "${TAG#v}" ] || { echo "::error::$json has version $got, expected ${TAG#v}"; exit 1; }
+            url=$(jq -r .files.debian13_arm64.url latest.json)
+            want=$(jq -r .files.debian13_arm64.sha256 latest.json)
+            curl -fsSL -H 'Cache-Control: no-cache' -o check.deb "$url?v=$GITHUB_RUN_ID" \
+              || { echo "::error::cannot download $url. $hint"; exit 1; }
+            have=$(sha256sum check.deb | cut -d' ' -f1)
+            [ "$have" = "$want" ] || { echo "::error::$url has SHA-256 $have, latest.json says $want"; exit 1; }
+            echo "latest.json is $got; $url matches its SHA-256"
+          fi
