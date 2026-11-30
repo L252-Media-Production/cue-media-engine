@@ -102,7 +102,7 @@ cp "$SRC/NOTICE" "$STAGE/$DOC_REL/NOTICE"
 cp "$SRC/README.md" "$STAGE/$DOC_REL/README.md"
 CHDATE=$(LC_ALL=C date -u -d "@$SOURCE_DATE_EPOCH" '+%a, %d %b %Y %H:%M:%S +0000' 2>/dev/null \
          || LC_ALL=C date -u -r "$SOURCE_DATE_EPOCH" '+%a, %d %b %Y %H:%M:%S +0000')
-printf '%s (%s) unstable; urgency=medium\n\n  * Cue Media Engine %s. See CHANGELOG.md in the source repository.\n\n -- %s  %s\n' \
+printf '%s (%s) unstable; urgency=medium\n\n  * Cue Media Engine %s.\n    See CHANGELOG.md in the source repository.\n\n -- %s  %s\n' \
     "$PKG" "$VERSION" "$UPSTREAM_VERSION" "$MAINTAINER" "$CHDATE" | gzip -n -9 > "$STAGE/$DOC_REL/changelog.gz"
 
 mkdir -p "$STAGE/$UNIT_DIR" "$STAGE/etc/default" "$STAGE/usr/share/lintian/overrides"
