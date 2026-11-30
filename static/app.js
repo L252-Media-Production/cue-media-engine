@@ -2511,3 +2511,15 @@ eldlg.addEventListener('close',()=>{
  let o=EL.opener;const act=o&&o.dataset&&o.dataset.act,row=act&&o.closest('.lt')?o.closest('.lt').dataset.id:'';EL.opener=null;
  if(o&&!o.isConnected)o=row&&[...document.querySelectorAll('#lib .lt')].find(r=>r.dataset.id===row)?.querySelector(`[data-act=${act}]`)||lib_gen;     // the library list was redrawn meanwhile
  if(o&&!o.closest('dialog:not([open])'))setTimeout(()=>{try{o.focus()}catch(e){}},0)});
+
+/* ---- Update notice (2.9.2): one line under the version in the Settings footer, only when the player found a newer release (GET /api/update,
+   at load and then once an hour). Notice only: nothing is downloaded or installed. The link is used only when it is https. */
+function updUrlOk(u){try{const x=new URL(u);return typeof u==='string'&&x.protocol==='https:'&&!!x.hostname}catch(e){return false}}
+function updShow(d){
+ const el=document.getElementById('appupd');if(!el)return;
+ const on=!!(d&&d.available&&typeof d.latest==='string'&&/^\d+(\.\d+){0,3}$/.test(d.latest)&&updUrlOk(d.release_url));
+ el.textContent='';el.hidden=!on;if(!on)return;
+ const a=document.createElement('a');a.href=d.release_url;a.target='_blank';a.rel='noopener';a.textContent='Update available: '+d.latest;
+ a.title='A newer release is published. The player never updates itself: see Help > Updating';el.appendChild(a)}
+async function updLoad(){try{updShow(await j('/api/update'))}catch(e){}}
+updLoad();setInterval(updLoad,3600000);
