@@ -2,7 +2,9 @@
 # postinst for cue-media-engine (packaging/README.md). POSIX sh, idempotent.
 # Fresh install: create the cueme user, the venv from the bundled wheelhouse, enable and start the service.
 # Upgrade: update the venv, daemon-reload, and NEVER restart (a restart cuts the audio, possibly during a show).
+# The debconf answer (packaging/config) is used only on a fresh install with no config.json: see write_cache_share.
 set -e
+. /usr/share/debconf/confmodule      # from here on stdout goes to stderr; debconf talks on fd 3
 
 APP=/opt/cue-media-engine
 SHARE=/usr/share/cue-media-engine
@@ -66,6 +68,39 @@ precompile() {
         || fail "compiling $APP/cpl failed"
 }
 
+# A whole number from 10 to 90 (digits only: no sign, no decimals), printed without leading zeros; an empty answer is the default
+# 25. Returns 1 for anything else. (The same function is in packaging/config.)
+cache_pct() {
+    v=$(printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    case "$v" in
+        '') echo 25; return 0 ;;
+        *[!0-9]*) return 1 ;;
+    esac
+    v=$(printf '%s' "$v" | sed 's/^0*//')
+    case "$v" in ''|???*) return 1 ;; esac
+    [ "$v" -ge 10 ] && [ "$v" -le 90 ] || return 1
+    echo "$v"
+}
+
+# Fresh install only (called from there): when the install folder has no config.json and the debconf answer is not the default 25,
+# write config.json with just {"cache_ram_pct": N} (the player merges it with its defaults), owned by cueme, 0644 like the player's
+# own. An existing config.json is never touched; an upgrade or dpkg-reconfigure never gets here.
+write_cache_share() {
+    f="$APP/config.json"
+    if [ -e "$f" ] || [ -L "$f" ]; then
+        return 0
+    fi
+    RET=
+    db_get cue-media-engine/cache_ram_pct || return 0
+    pct=$(cache_pct "$RET") || pct=25
+    [ "$pct" != 25 ] || return 0
+    printf '{\n  "cache_ram_pct": %s\n}\n' "$pct" > "$f.tmp"
+    chown "$SVC_USER:$SVC_USER" "$f.tmp"
+    chmod 0644 "$f.tmp"
+    mv -f "$f.tmp" "$f"
+    echo "Track cache: $pct % of this machine's RAM (cache_ram_pct in $f; edit it and restart cue-media-engine to change it)."
+}
+
 companionplayer_active() {
     have_systemd && systemctl is-active --quiet companionplayer.service
 }
@@ -103,6 +138,10 @@ case "$1" in
         make_user
         chown "$SVC_USER:$SVC_USER" "$APP"           # not recursive: the library is never walked
         chmod 0755 "$APP"
+        if [ -z "$2" ]; then
+            write_cache_share
+        fi
+        db_stop                                     # done with debconf: nothing started below inherits its channel
         make_venv
         precompile
         if [ -z "$2" ]; then

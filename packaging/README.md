@@ -41,13 +41,40 @@ running branch build; tag builds are never cancelled. Download a run's files wit
 - The unit `cue-media-engine.service` (`/lib/systemd/system` on 12, `/usr/lib/systemd/system` on 13) and the conffile
   `/etc/default/cue-media-engine`.
 - `/usr/share/doc/cue-media-engine/`: `copyright` (the LICENSE), `NOTICE`, `README.md`, `changelog.gz`.
+- `DEBIAN/templates` and `DEBIAN/config` (from `packaging/templates` and `packaging/config`): the one install question, below.
+
+## The install question (debconf)
+
+A first install asks one question, `cue-media-engine/cache_ram_pct` (debconf, priority **medium**, default 25):
+
+```
+Share of this machine's RAM for the track cache, in percent (10 to 90):
+```
+
+It takes a whole number from 10 to 90 (digits only: no sign, no decimals); an empty answer is 25. Anything else shows
+"Not a whole number from 10 to 90" and asks again, at most three times in all, then 25 is used. When the answer is not 25 and
+`/opt/cue-media-engine` has no `config.json`, `postinst` writes `config.json` with just `{"cache_ram_pct": <answer>}` (owner
+`cueme`, mode 0644); the player merges it with its defaults. An existing `config.json` is never touched, and an upgrade,
+`dpkg-reconfigure` or an install folder that already has a `config.json` asks nothing and writes nothing. To change the share later,
+edit `cache_ram_pct` in `config.json` and restart `cue-media-engine`.
+
+- **Priority medium:** debconf's usual threshold is *high*, so a plain `sudo apt install ./<file>.deb` does not show the question
+  and takes 25. To see it: `sudo DEBIAN_PRIORITY=medium apt install ./<file>.deb`.
+- **Non-interactive** (`DEBIAN_FRONTEND=noninteractive`, no terminal, CI): never waits; the default 25, nothing written.
+- **Preseed** before installing (works interactive or not):
+
+  ```
+  echo "cue-media-engine cue-media-engine/cache_ram_pct string 50" | sudo debconf-set-selections
+  ```
+
+- Purge forgets the answer (`db_purge`); the data in `/opt/cue-media-engine`, `config.json` included, is still kept.
 
 ## Decisions
 
 1. Install root `/opt/cue-media-engine`, because the player keeps its data next to `player.py` (`cpl/config.py` `BASE`).
 2. Python packages from a bundled wheelhouse, binary wheels only; the build fails if one is missing, or if a `.py` file does not
    compile with that release's Python. `postinst` fails loudly if the venv cannot be created.
-3. `Depends: python3 (that release's version), python3-venv, ffmpeg, alsa-utils, adduser`. No Bluetooth or PulseAudio/PipeWire tool
+3. `Depends: python3 (that release's version), python3-venv, ffmpeg, alsa-utils, adduser, debconf (>= 0.5) | debconf-2.0`. No Bluetooth or PulseAudio/PipeWire tool
    is called by the player; `nice` and `taskset` are Essential.
 4. Service user `cueme` (system, member of `audio`, shell `nologin`), created idempotently and never removed.
 5. No sandboxing, real-time scheduling or CPU limits in the unit: those need their own audio test first.

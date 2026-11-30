@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: @ARCH@
 Maintainer: @MAINTAINER@
 Installed-Size: @INSTALLED_SIZE@
-Depends: @PYTHON_DEP@, python3-venv, ffmpeg, alsa-utils, adduser
+Depends: @PYTHON_DEP@, python3-venv, ffmpeg, alsa-utils, adduser, debconf (>= 0.5) | debconf-2.0
 Section: sound
 Priority: optional
 Homepage: https://github.com/L252-Media-Production/cue-media-engine

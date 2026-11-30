@@ -11,14 +11,17 @@
   * the unit has the required keys and none of the sandboxing / real-time / limit keys; ExecStart runs the venv in /opt.
   * every systemctl call in the maintainer scripts is guarded by /run/systemd/system, the upgrade path never starts, stops or
     restarts the service, and no rm in prerm/postrm names a data file.
+  * the debconf question (packaging/templates, packaging/config, postinst write_cache_share): the real config script and the
+    postinst function are RUN against a fake confmodule (answers from a list, preseeding, non-interactive); a fresh install
+    writes {"cache_ram_pct": N} only for a valid answer other than 25 and never over an existing config.json.
 """
-import os, re, shutil, stat, subprocess, sys, tempfile, unittest
+import json, os, re, shutil, stat, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PK = ROOT / "packaging"
 APP = "opt/cue-media-engine"
-SCRIPTS = ("postinst", "prerm", "postrm")
+SCRIPTS = ("postinst", "prerm", "postrm", "config")
 DATA_NAMES = ("config.json", "state.json", "playlists.json", "durations.json", "resume.json", "elevenlabs.key", "media")
 HAVE = shutil.which("git") and shutil.which("sh") and shutil.which("bash") and os.name != "nt"
 
@@ -82,7 +85,8 @@ class Staged(unittest.TestCase):
         doc = "usr/share/doc/cue-media-engine/"
         expect = {f"{APP}/{f}" for f in tracked} | {f"{APP}/VERSION", doc + "copyright", doc + "NOTICE", doc + "README.md",
                   doc + "changelog.gz", "etc/default/cue-media-engine", "usr/share/lintian/overrides/cue-media-engine",
-                  "DEBIAN/control", "DEBIAN/conffiles", "DEBIAN/postinst", "DEBIAN/prerm", "DEBIAN/postrm"}
+                  "DEBIAN/control", "DEBIAN/conffiles", "DEBIAN/postinst", "DEBIAN/prerm", "DEBIAN/postrm",
+                  "DEBIAN/config", "DEBIAN/templates"}
         for root, unit in ((self.root, "lib/systemd/system/cue-media-engine.service"),
                            (self.rc, "usr/lib/systemd/system/cue-media-engine.service")):
             got = files_under(root)
@@ -115,8 +119,9 @@ class Staged(unittest.TestCase):
         self.assertEqual(c["Maintainer"], "L252 Media Production <support@cuemestage.com>")
         self.assertTrue(c["Installed-Size"].isdigit())
         deps = [d.strip().split(" ")[0] for d in c["Depends"].split(",")]
-        for d in ("python3", "python3-venv", "ffmpeg", "alsa-utils", "adduser"):
+        for d in ("python3", "python3-venv", "ffmpeg", "alsa-utils", "adduser", "debconf"):
             self.assertIn(d, deps)
+        self.assertIn("debconf (>= 0.5) | debconf-2.0", c["Depends"])
         self.assertIn("python3 (>= 3.11), python3 (<< 3.12)", c["Depends"])
         self.assertIn("python3 (>= 3.13), python3 (<< 3.14)", control(self.rc)["Depends"])
         self.assertNotRegex((self.root / "DEBIAN" / "control").read_text(), r"@[A-Z_]+@")
@@ -145,6 +150,7 @@ class Scripts(unittest.TestCase):
             self.assertEqual(subprocess.run(["sh", "-n", str(PK / s)]).returncode, 0, s)
             self.assertTrue((PK / s).read_text().startswith("#!/bin/sh\n"), s)
             self.assertIn("\nset -e\n", (PK / s).read_text(), s)
+        self.assertEqual(stat.S_IMODE((PK / "config").stat().st_mode) & 0o111, 0o111, "packaging/config must be executable in git")
         for s in ("build-deb.sh", "build-in-container.sh"):
             self.assertEqual(subprocess.run(["bash", "-n", str(PK / s)]).returncode, 0, s)
 
@@ -174,7 +180,7 @@ class Scripts(unittest.TestCase):
         self.assertRegex(prerm, r"upgrade\|failed-upgrade\)\s*;;", "prerm must do nothing on upgrade")
         for s in SCRIPTS:
             for arg in {"postinst": ("configure", "abort-upgrade"), "prerm": ("remove", "upgrade"),
-                        "postrm": ("remove", "purge", "upgrade", "abort-install", "disappear")}[s]:
+                        "postrm": ("remove", "purge", "upgrade", "abort-install", "disappear"), "config": ("configure",)}[s]:
                 self.assertIn(arg, (PK / s).read_text(), f"{s} must handle {arg}")
 
     def test_no_data_in_rm(self):
@@ -208,6 +214,197 @@ class Scripts(unittest.TestCase):
         lines = [l for l in (PK / "default").read_text().splitlines() if l.strip()]
         self.assertTrue(all(l.lstrip().startswith("#") for l in lines))
         self.assertIn("# SDL_AUDIODRIVER=alsa", lines)
+
+
+# A stand-in for /usr/share/debconf/confmodule. State: one file per question in $FAKE_DB (<q>.value, <q>.seen). db_input on a question
+# that is not seen (and not $FAKE_NONINTERACTIVE) queues it; db_go answers queued questions from $FAKE_ANSWERS, one line each, and logs
+# an error template as shown. Every call is logged to $FAKE_LOG.
+FAKE_CONFMODULE = r"""
+db_input() {
+    echo "input $1 $2" >> "$FAKE_LOG"
+    [ -z "$FAKE_NONINTERACTIVE" ] || return 30
+    [ "$(cat "$FAKE_DB/$2.seen" 2>/dev/null)" != true ] || return 30
+    echo "$2" >> "$FAKE_DB/pending"
+    return 0
+}
+db_go() {
+    [ -f "$FAKE_DB/pending" ] || return 0
+    while IFS= read -r q; do
+        case "$q" in
+            *_invalid) echo "shown $q" >> "$FAKE_LOG" ;;
+            *)
+                if [ ! -s "$FAKE_ANSWERS" ]; then echo "NO ANSWER LEFT" >> "$FAKE_LOG"; continue; fi
+                a=$(sed -n 1p "$FAKE_ANSWERS"); tail -n +2 "$FAKE_ANSWERS" > "$FAKE_ANSWERS.t"; mv "$FAKE_ANSWERS.t" "$FAKE_ANSWERS"
+                printf '%s' "$a" > "$FAKE_DB/$q.value"; echo true > "$FAKE_DB/$q.seen"; echo "asked $q [$a]" >> "$FAKE_LOG" ;;
+        esac
+    done < "$FAKE_DB/pending"
+    rm -f "$FAKE_DB/pending"
+}
+db_get() { RET=$(cat "$FAKE_DB/$1.value" 2>/dev/null || true); echo "get $1" >> "$FAKE_LOG"; }
+db_set() { printf '%s' "$2" > "$FAKE_DB/$1.value"; echo "set $1 [$2]" >> "$FAKE_LOG"; }
+db_fset() { [ "$2" != seen ] || printf '%s\n' "$3" > "$FAKE_DB/$1.seen"; echo "fset $1 $2 $3" >> "$FAKE_LOG"; }
+db_stop() { echo stop >> "$FAKE_LOG"; }
+db_purge() { echo purge >> "$FAKE_LOG"; }
+"""
+Q = "cue-media-engine/cache_ram_pct"
+
+
+@unittest.skipUnless(HAVE, "needs git, sh and bash")
+class Debconf(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cpdebconf-"))
+        self.app, self.db = self.tmp / "app", self.tmp / "db"
+        self.app.mkdir()
+        (self.db / "cue-media-engine").mkdir(parents=True)
+        (self.tmp / "confmodule").write_text(FAKE_CONFMODULE)
+        (self.db / f"{Q}.value").write_text("25")                    # the template's Default
+        cfg = (PK / "config").read_text()
+        self.assertEqual(cfg.count(". /usr/share/debconf/confmodule\n"), 1)
+        self.assertEqual(cfg.count("APP=/opt/cue-media-engine\n"), 1)
+        (self.tmp / "config").write_text(cfg.replace(". /usr/share/debconf/confmodule", f". {self.tmp}/confmodule")
+                                         .replace("APP=/opt/cue-media-engine", f"APP={self.app}"))
+        post = (PK / "postinst").read_text()
+        fns = "\n".join(f"{n}() {{\n{function_body(post, n)}}}" for n in ("cache_pct", "write_cache_share"))
+        (self.tmp / "write").write_text(f"set -e\n. {self.tmp}/confmodule\nAPP={self.app}\nSVC_USER=cueme\n"
+                                        f'chown() {{ echo "chown $*" >> "$FAKE_LOG"; }}\n{fns}\nwrite_cache_share\n')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_sh(self, script, *args, answers=None, noninteractive=False):
+        if answers is not None:
+            (self.tmp / "answers").write_text("".join(a + "\n" for a in answers))
+        env = dict(os.environ, FAKE_DB=str(self.db), FAKE_LOG=str(self.tmp / "log"), FAKE_ANSWERS=str(self.tmp / "answers"),
+                   FAKE_NONINTERACTIVE="1" if noninteractive else "")
+        r = subprocess.run(["sh", str(self.tmp / script), *args], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r
+
+    def log(self):
+        p = self.tmp / "log"
+        return p.read_text().splitlines() if p.exists() else []
+
+    def install(self, answers=(), noninteractive=False, prev=""):
+        """config (as apt / postinst run it), then the postinst write. -> (config.json text or None, log)."""
+        had = (self.app / "config.json").exists()
+        self.run_sh("config", "configure", prev, answers=answers, noninteractive=noninteractive)
+        if not prev:                                                  # postinst calls write_cache_share only when $2 is empty
+            r = self.run_sh("write")
+            self.assertEqual(r.stdout.strip() != "", not had and (self.app / "config.json").exists(), r.stdout)
+        f = self.app / "config.json"
+        return (f.read_text() if f.exists() else None), self.log()
+
+    def asked(self, log):
+        return [l for l in log if l.startswith("asked ")]
+
+    def test_templates(self):
+        t = (PK / "templates").read_text()
+        blocks = [dict(re.findall(r"^(Template|Type|Default|Description): (.*)$", b, re.M)) for b in t.strip().split("\n\n")]
+        self.assertEqual(blocks[0], {"Template": Q, "Type": "string", "Default": "25",
+                                     "Description": "Share of this machine's RAM for the track cache, in percent (10 to 90):"})
+        self.assertIn("The default is 25, which is safe on any machine. A dedicated player can use\n more, for example 50.", t)
+        self.assertEqual((blocks[1]["Template"], blocks[1]["Type"]), (Q + "_invalid", "error"))
+        self.assertIn(f"db_input medium \"$Q\"", (PK / "config").read_text())
+
+    def test_answer_50_writes_one_key(self):
+        text, log = self.install(["50"])
+        self.assertEqual(text, '{\n  "cache_ram_pct": 50\n}\n')
+        self.assertEqual(json.loads(text), {"cache_ram_pct": 50})
+        self.assertEqual(stat.S_IMODE((self.app / "config.json").stat().st_mode), 0o644)
+        self.assertIn(f"chown cueme:cueme {self.app}/config.json.tmp", log)
+        self.assertFalse((self.app / "config.json.tmp").exists())
+        self.assertEqual(len(self.asked(log)), 1)
+
+    def test_bounds_accepted(self):
+        for a, want in (("10", 10), ("90", 90), ("050", 50), (" 60 ", 60)):
+            with self.subTest(a=a):
+                self.setUp()
+                text, log = self.install([a])
+                self.assertEqual(json.loads(text), {"cache_ram_pct": want})
+                self.assertEqual(len(self.asked(log)), 1)
+                self.assertNotIn(f"shown {Q}_invalid", log)
+
+    def test_bad_answers_reasked_then_25(self):
+        for bad in ("0", "9", "91", "-5", "12.5", "abc", "100", "+50", "5 0"):
+            with self.subTest(bad=bad):
+                self.setUp()
+                text, log = self.install([bad, bad, bad, "50"])          # the fourth answer is never asked for
+                self.assertIsNone(text)
+                self.assertEqual(len(self.asked(log)), 3, log)
+                self.assertEqual(log.count(f"shown {Q}_invalid"), 2, log)
+                self.assertEqual((self.db / f"{Q}.value").read_text(), "25")
+                self.assertEqual((self.tmp / "answers").read_text(), "50\n")
+
+    def test_bad_then_good(self):
+        text, log = self.install(["abc", "12.5", "40"])
+        self.assertEqual(json.loads(text), {"cache_ram_pct": 40})
+        self.assertEqual(log.count(f"shown {Q}_invalid"), 2)
+
+    def test_25_or_empty_writes_nothing(self):
+        for a in ("25", "", "025"):
+            with self.subTest(a=a):
+                self.setUp()
+                text, log = self.install([a])
+                self.assertIsNone(text)
+                self.assertEqual(len(self.asked(log)), 1)
+                self.assertEqual(os.listdir(self.app), [])
+
+    def test_existing_config_untouched(self):
+        f = self.app / "config.json"
+        f.write_text('{"cache_mb": 8192, "http_port": 8080,}\n')
+        before = f.read_bytes()
+        text, log = self.install(["50"])
+        self.assertEqual(self.asked(log), [])                         # not even asked
+        (self.db / f"{Q}.value").write_text("50")                     # an answer from an earlier install: still untouched
+        self.run_sh("write")
+        self.assertEqual(f.read_bytes(), before)
+        self.assertEqual(sorted(os.listdir(self.app)), ["config.json"])
+
+    def test_upgrade_and_reconfigure_ask_and_write_nothing(self):
+        text, log = self.install(["50"], prev="2.9.0")
+        self.assertIsNone(text)
+        self.assertEqual(self.asked(log), [])
+        self.run_sh("config", "reconfigure", "2.9.1", answers=["50"])
+        self.assertEqual(self.asked(self.log()), [])
+        post = (PK / "postinst").read_text()
+        self.assertRegex(post, r'if \[ -z "\$2" \]; then\s+write_cache_share\s+fi\s+db_stop')
+        self.assertEqual(len(re.findall(r"^\s*write_cache_share\s*$", post, re.M)), 1, "write_cache_share is called once, from the fresh-install branch")
+
+    def test_noninteractive_default(self):
+        text, log = self.install(noninteractive=True)
+        self.assertIsNone(text)
+        self.assertEqual(self.asked(log), [])
+        self.assertIn(f"set {Q} [25]", log)
+
+    def test_preseeded(self):
+        (self.db / f"{Q}.value").write_text("50")
+        (self.db / f"{Q}.seen").write_text("true\n")                  # debconf-set-selections marks the question as seen
+        text, log = self.install(noninteractive=True)
+        self.assertEqual(json.loads(text), {"cache_ram_pct": 50})
+        self.setUp()
+        (self.db / f"{Q}.value").write_text("50")
+        (self.db / f"{Q}.seen").write_text("true\n")
+        text, log = self.install(["70"])                              # interactive, but preseeded: not asked
+        self.assertEqual((json.loads(text), self.asked(log)), ({"cache_ram_pct": 50}, []))
+
+    def test_bad_preseed_noninteractive_falls_back(self):
+        (self.db / f"{Q}.value").write_text("abc")
+        (self.db / f"{Q}.seen").write_text("true\n")
+        text, log = self.install(noninteractive=True)
+        self.assertIsNone(text)
+        self.assertEqual((self.db / f"{Q}.value").read_text(), "25")
+
+    def test_debconf_wiring(self):
+        post, postrm = (PK / "postinst").read_text(), (PK / "postrm").read_text()
+        self.assertRegex(post, r"\nset -e\n\. /usr/share/debconf/confmodule")
+        self.assertLess(post.index("db_stop"), post.index("make_venv\n        precompile"))
+        self.assertRegex(postrm, r'if \[ "\$1" = purge \] && \[ -e /usr/share/debconf/confmodule \]; then\s+\. /usr/share/debconf/confmodule')
+        self.assertRegex(postrm, re.compile(r"\n    purge\)(?:(?!;;).)*\bdb_purge\b", re.S))
+        b = (PK / "build-in-container.sh").read_text()
+        self.assertIn("for s in postinst prerm postrm config templates; do", b)
+        self.assertRegex(b, r'chmod 0755 [^\n]*"\$STAGE/DEBIAN/config"')
+        readme = (PK / "README.md").read_text()
+        self.assertIn(f"echo \"cue-media-engine {Q} string 50\" | sudo debconf-set-selections", readme)
 
 
 WORKFLOW = ROOT / ".github" / "workflows" / "deb.yml"

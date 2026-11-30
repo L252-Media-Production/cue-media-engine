@@ -1,0 +1,16 @@
+Template: cue-media-engine/cache_ram_pct
+Type: string
+Default: 25
+Description: Share of this machine's RAM for the track cache, in percent (10 to 90):
+ The default is 25, which is safe on any machine. A dedicated player can use
+ more, for example 50.
+ .
+ This is asked only on a first install. It is kept as "cache_ram_pct" in
+ /opt/cue-media-engine/config.json; to change it later, edit that file and
+ restart cue-media-engine.
+
+Template: cue-media-engine/cache_ram_pct_invalid
+Type: error
+Description: Not a whole number from 10 to 90
+ The share of RAM for the track cache must be a whole number from 10 to 90,
+ without a sign or decimals, for example 25 or 50.

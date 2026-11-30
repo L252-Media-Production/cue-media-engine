@@ -1,0 +1,51 @@
+#!/bin/sh
+# debconf config script for cue-media-engine (packaging/README.md, packaging/templates). POSIX sh.
+# One question, on a fresh install only: the share of the machine's RAM for the track cache ("cache_ram_pct" in config.json).
+# An upgrade, dpkg-reconfigure, or an install folder that already has a config.json asks nothing: postinst would not use the answer.
+# A bad answer shows the error and asks again, at most 3 times in all, then the default 25 is used. Non-interactive: the default
+# (or a preseeded answer) and no waiting.
+set -e
+. /usr/share/debconf/confmodule
+
+APP=/opt/cue-media-engine
+Q=cue-media-engine/cache_ram_pct
+TRIES=3
+
+# A whole number from 10 to 90 (digits only: no sign, no decimals), printed without leading zeros; an empty answer is the default
+# 25. Returns 1 for anything else. (The same function is in postinst.)
+cache_pct() {
+    v=$(printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    case "$v" in
+        '') echo 25; return 0 ;;
+        *[!0-9]*) return 1 ;;
+    esac
+    v=$(printf '%s' "$v" | sed 's/^0*//')
+    case "$v" in ''|???*) return 1 ;; esac
+    [ "$v" -ge 10 ] && [ "$v" -le 90 ] || return 1
+    echo "$v"
+}
+
+[ "$1" = configure ] && [ -z "$2" ] || exit 0
+if [ -e "$APP/config.json" ] || [ -L "$APP/config.json" ]; then
+    exit 0
+fi
+
+n=0
+while :; do
+    db_input medium "$Q" || true
+    db_go || true
+    db_get "$Q"
+    if pct=$(cache_pct "$RET"); then
+        db_set "$Q" "$pct"
+        break
+    fi
+    n=$((n + 1))
+    if [ "$n" -ge "$TRIES" ]; then
+        db_set "$Q" 25
+        break
+    fi
+    db_input high cue-media-engine/cache_ram_pct_invalid || true      # shown together with the question again at the next db_go
+    db_fset "$Q" seen false
+done
+
+exit 0

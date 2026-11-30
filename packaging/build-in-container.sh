@@ -111,7 +111,7 @@ cp "$HERE/default" "$STAGE/etc/default/cue-media-engine"
 cp "$HERE/lintian-overrides" "$STAGE/usr/share/lintian/overrides/$PKG"
 
 mkdir -p "$STAGE/DEBIAN"
-for s in postinst prerm postrm; do cp "$HERE/$s" "$STAGE/DEBIAN/$s"; done
+for s in postinst prerm postrm config templates; do cp "$HERE/$s" "$STAGE/DEBIAN/$s"; done
 printf '/etc/default/cue-media-engine\n' > "$STAGE/DEBIAN/conffiles"
 
 # ---------------------------------------------------------------- wheelhouse (real build only)
@@ -155,7 +155,7 @@ fi
 # ---------------------------------------------------------------- modes, mtimes, control
 find "$STAGE" -type d -exec chmod 0755 {} +
 find "$STAGE" -type f -exec chmod 0644 {} +
-chmod 0755 "$STAGE/DEBIAN/postinst" "$STAGE/DEBIAN/prerm" "$STAGE/DEBIAN/postrm"
+chmod 0755 "$STAGE/DEBIAN/postinst" "$STAGE/DEBIAN/prerm" "$STAGE/DEBIAN/postrm" "$STAGE/DEBIAN/config"     # templates stays 0644
 
 SIZE=$(du -sk --exclude=DEBIAN "$STAGE" 2>/dev/null | cut -f1 || true)
 if [ -z "$SIZE" ]; then                                    # BSD du has no --exclude
