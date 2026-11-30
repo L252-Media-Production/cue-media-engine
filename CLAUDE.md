@@ -43,7 +43,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python player.py
 ```
 
-Web UI: `http://<host>:8080`. Defaults in `CFG`: `http_port` 8080, `osc_in_port` 9000, `companion_host` 127.0.0.1, `companion_osc_port` 12321, `var_prefix` `mp_`, `cache_mb` 768.
+Web UI: `http://<host>:8080`. Defaults in `CFG`: `http_port` 8080, `osc_in_port` 9000, `companion_host` 127.0.0.1, `companion_osc_port` 12321, `var_prefix` `mp_`, `cache_ram_pct` 25 (track cache share of RAM, config.json only; replaces `cache_mb`).
 
 ## Conventions and gotchas
 

@@ -25,7 +25,7 @@ and port can instead be changed from ⚙ Settings on the web page, which updates
   "trim_fade_ms": 1500,
   "trim_fadein_ms": 0,
   "audio_device": null,
-  "cache_mb": 768,
+  "cache_ram_pct": 25,
   "osc_in_port": 9000,
   "http_port": 8080,
   "companion_host": "127.0.0.1",
@@ -38,6 +38,11 @@ and port can instead be changed from ⚙ Settings on the web page, which updates
   "import_normalise": true
 }
 ```
+`cache_ram_pct` is the share of the machine's RAM, in percent from 10 to 90 (default 25), that may hold decoded tracks; see
+[Install and run](Install-and-Run.md) for how the limit is worked out. It is set only here: edit the file and restart the player.
+It replaces `cache_mb`, which is no longer used as a setting: a `config.json` that still has `cache_mb` keeps it as an extra cap
+(the log says so once at start) until you remove it.
+
 `audio_device` must match a name from the startup device list exactly. You normally don't need to set it:
 pick the output from the dropdown on the web page and the choice is remembered in `state.json`
 (it overrides `config.json`). Switching outputs while a track is live carries it over to the new device from the same point (paused stays paused), with only a brief gap while the device opens. If the saved device is

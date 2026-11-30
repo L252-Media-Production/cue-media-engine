@@ -52,7 +52,12 @@ every Python package it needs, so the machine needs **no internet connection** t
    `cue-media-engine_2.9.1_debian12_amd64.deb`, and `SHA256SUMS`. (`dpkg --print-architecture` and `cat /etc/debian_version`
    tell you which one.)
 2. Check the download: `sha256sum -c SHA256SUMS --ignore-missing` must print `OK` for your file.
-3. Install: `sudo apt install ./cue-media-engine_2.9.1_debian12_amd64.deb` (the `./` matters).
+3. Install: `sudo apt install ./cue-media-engine_2.9.1_debian12_amd64.deb` (the `./` matters). A first install can ask one
+   question, the share of the machine's RAM for the track cache (10 to 90 %, default 25; see the track cache notes below). It is
+   a medium-priority question, so apt shows it only when asked to: `sudo DEBIAN_PRIORITY=medium apt install ./<file>.deb`.
+   Without that, or with no terminal, the default 25 is used. To give the answer in advance, before installing:
+   `echo "cue-media-engine cue-media-engine/cache_ram_pct string 50" | sudo debconf-set-selections`. An answer other than 25
+   is written to `/opt/cue-media-engine/config.json` as `"cache_ram_pct"`, only when that file does not exist yet.
 4. Open `http://<host>:8080`. `systemctl status cue-media-engine` shows the service; `journalctl -u cue-media-engine -f` its log.
 
 What is installed where:
@@ -174,11 +179,22 @@ the deploy; run `pip install -r requirements.txt` again only when `requirements.
   playlist you haven't focused), whatever is playing carries on, the page shows "Preparing …" and `mp_loading`
   holds the track name, and the new track cuts or crossfades in as soon as it is ready (a few seconds for a long
   MP3 or FLAC). Pressing Stop or Fade out cancels it, and triggering another track replaces it.
-- `cache_mb` (default 768) is the most RAM used for decoded tracks, least recently used first out. Decoded audio is
-  about 11 MB per minute (stereo, whatever the file type), so 768 MB holds roughly an hour. Since 2.8.1 the player
-  never uses more than a quarter of the machine's RAM, nor the RAM minus 1 GB, whatever `cache_mb` says, so the same
-  `config.json` is safe on a 4 GB Raspberry Pi (limit about 1 GB) and a 31 GB NUC (about 7.7 GB). The track that is
-  playing, the one after it and the cue are never dropped; a track that is not in RAM is decoded from its file when it
-  is played. `tests/tools/ram_breakdown.py <install folder>` prints what a library needs. Plain WAV files load fastest.
+- The RAM used for decoded tracks (least recently used first out) is a share of the machine's RAM: `cache_ram_pct` in
+  `config.json`, a whole percent from 10 to 90, default 25. The limit is that share or the RAM minus a reserve for the
+  system, whichever is smaller; the reserve is 1 GB, or 2 GB when the share is above 25. Decoded audio is about 11 MB per
+  minute (stereo, whatever the file type), so 1 GB holds about an hour and a half.
+
+  | RAM | 25 % (default) | 50 % |
+  |---|---|---|
+  | 4 GB (Raspberry Pi) | 1 GB | 2 GB |
+  | 16 GB | 4 GB | 8 GB |
+  | 31 GB (NUC) | 7.75 GB | 15.5 GB |
+
+  The default is safe on any machine; a machine that does nothing but play can use more, for example 50. There is no
+  control on the page: edit `config.json` and restart the player. Values outside 10 to 90 are taken as 10 or 90. The
+  older `cache_mb` setting is replaced: a `config.json` that still has it keeps it as an extra cap (logged once at start)
+  until you remove it. Where the RAM cannot be read (Windows) the limit is 768 MB. The track that is playing, the one
+  after it and the cue are never dropped; a track that is not in RAM is decoded from its file when it is played.
+  `tests/tools/ram_breakdown.py <install folder>` prints what a library needs. Plain WAV files load fastest.
 - Formats: wav, mp3, ogg, flac.
 - Crossfades use equal-power curves so loudness stays steady.
