@@ -5,7 +5,7 @@
     python tests/run.py -k volume                         # any pytest selection arguments are passed through
     python tests/run.py --base-url http://HOST:PORT --allow-remote --confirm-target HOST:PORT [--osc-port N]
 """
-import platform, sys, time
+import platform, re, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -51,6 +51,13 @@ def main():
         print("download tree + publish-downloads workflow (tests/test_download_tree.py): " + ("FAIL" if pdl else "PASS") + dlskip)
         if pdl:
             print(rdl.stderr[-3000:])
+        rapt = subprocess.run([sys.executable, "-I", str(HERE / "test_apt_repo.py")], capture_output=True, text=True)
+        papt = rapt.returncode
+        aptskip = sorted({m for m in re.findall(r"skipped '([^']*)'", rapt.stderr)})
+        print("apt repository: tool, signing, publish-apt workflow (tests/test_apt_repo.py): " + ("FAIL" if papt else "PASS")
+              + "".join(f" (SKIPPED: {m})" for m in aptskip))
+        if papt:
+            print(rapt.stderr[-3000:])
         pv = subprocess.run([sys.executable, "-I", str(HERE / "test_module_version.py")], capture_output=True).returncode
         print("player / module version (tests/test_module_version.py): " + ("PASS" if pv == 0 else "FAIL"))
         pk = subprocess.run([sys.executable, "-I", str(HERE / "test_cold_start.py")], capture_output=True).returncode
@@ -62,7 +69,7 @@ def main():
         if p311:
             print(r311.stderr[-3000:])
         pm = module_tests()
-        pe = pe or pc or pg or ps or pn or ph or pl or pdk or pdeb or pdl or pv or pk or p311 or pm
+        pe = pe or pc or pg or ps or pn or ph or pl or pdk or pdeb or pdl or papt or pv or pk or p311 or pm
         code = int(code) or pe
     return int(code)
 
