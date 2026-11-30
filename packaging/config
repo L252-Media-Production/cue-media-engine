@@ -32,7 +32,7 @@ fi
 
 n=0
 while :; do
-    db_input medium "$Q" || true
+    db_input high "$Q" || true
     db_go || true
     db_get "$Q"
     if pct=$(cache_pct "$RET"); then

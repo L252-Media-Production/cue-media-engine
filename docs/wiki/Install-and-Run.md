@@ -53,10 +53,9 @@ every Python package it needs, so the machine needs **no internet connection** t
    tell you which one.)
 2. Check the download: `sha256sum -c SHA256SUMS --ignore-missing` must print `OK` for your file.
 3. Install: `sudo apt install ./cue-media-engine_2.9.1_debian12_amd64.deb` (the `./` matters). A first install can ask one
-   question, the share of the machine's RAM for the track cache (10 to 90 %, default 25; see the track cache notes below). It is
-   a medium-priority question, so apt shows it only when asked to: `sudo DEBIAN_PRIORITY=medium apt install ./<file>.deb`.
-   Without that, or with no terminal, the default 25 is used. To give the answer in advance, before installing:
-   `echo "cue-media-engine cue-media-engine/cache_ram_pct string 50" | sudo debconf-set-selections`. An answer other than 25
+   question, the share of the machine's RAM for the track cache (10 to 90 %, default 25; see the track cache notes below). Press
+   Enter to keep 25. With no terminal (or `DEBIAN_FRONTEND=noninteractive`) the default 25 is used without asking. To give the
+   answer in advance, before installing: `echo "cue-media-engine cue-media-engine/cache_ram_pct string 50" | sudo debconf-set-selections`. An answer other than 25
    is written to `/opt/cue-media-engine/config.json` as `"cache_ram_pct"`, only when that file does not exist yet.
 4. Open `http://<host>:8080`. `systemctl status cue-media-engine` shows the service; `journalctl -u cue-media-engine -f` its log.
 

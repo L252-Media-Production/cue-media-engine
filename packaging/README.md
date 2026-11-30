@@ -45,7 +45,7 @@ running branch build; tag builds are never cancelled. Download a run's files wit
 
 ## The install question (debconf)
 
-A first install asks one question, `cue-media-engine/cache_ram_pct` (debconf, priority **medium**, default 25):
+A first install asks one question, `cue-media-engine/cache_ram_pct` (debconf, priority **high**, default 25):
 
 ```
 Share of this machine's RAM for the track cache, in percent (10 to 90):
@@ -58,8 +58,8 @@ It takes a whole number from 10 to 90 (digits only: no sign, no decimals); an em
 `dpkg-reconfigure` or an install folder that already has a `config.json` asks nothing and writes nothing. To change the share later,
 edit `cache_ram_pct` in `config.json` and restart `cue-media-engine`.
 
-- **Priority medium:** debconf's usual threshold is *high*, so a plain `sudo apt install ./<file>.deb` does not show the question
-  and takes 25. To see it: `sudo DEBIAN_PRIORITY=medium apt install ./<file>.deb`.
+- **Priority high:** debconf's usual threshold, so a plain `sudo apt install ./<file>.deb` in a terminal shows the question. To
+  skip it and take 25: `sudo DEBIAN_PRIORITY=critical apt install ./<file>.deb`.
 - **Non-interactive** (`DEBIAN_FRONTEND=noninteractive`, no terminal, CI): never waits; the default 25, nothing written.
 - **Preseed** before installing (works interactive or not):
 

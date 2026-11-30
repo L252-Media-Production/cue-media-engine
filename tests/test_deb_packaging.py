@@ -304,7 +304,7 @@ class Debconf(unittest.TestCase):
                                      "Description": "Share of this machine's RAM for the track cache, in percent (10 to 90):"})
         self.assertIn("The default is 25, which is safe on any machine. A dedicated player can use\n more, for example 50.", t)
         self.assertEqual((blocks[1]["Template"], blocks[1]["Type"]), (Q + "_invalid", "error"))
-        self.assertIn(f"db_input medium \"$Q\"", (PK / "config").read_text())
+        self.assertIn(f"db_input high \"$Q\"", (PK / "config").read_text())
 
     def test_answer_50_writes_one_key(self):
         text, log = self.install(["50"])
