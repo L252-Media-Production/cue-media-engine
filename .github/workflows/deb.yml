@@ -95,8 +95,12 @@ jobs:
 
       - name: Checksums
         working-directory: dist
+        # GitHub renames "~" to "." in release asset names (2.9.2~rc1 is served as 2.9.2.rc1), so SHA256SUMS lists the
+        # names as they appear on the Release. Only the names inside SHA256SUMS change: the files keep their names and
+        # the package version stays 2.9.2~rc1. A SHA-256 is hex, so the replacement can only touch the names.
         run: |
-          sha256sum -- *.deb *.requirements.frozen.txt > SHA256SUMS
+          set -o pipefail
+          sha256sum -- *.deb *.requirements.frozen.txt | sed 's/~/./g' > SHA256SUMS
           cat SHA256SUMS
 
       - name: Create the draft release (if none) and upload

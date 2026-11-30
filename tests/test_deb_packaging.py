@@ -511,6 +511,64 @@ class Workflow(unittest.TestCase):
         self.assertIn("timeout-minutes: 45", build)
 
 
+def checksums_script(text):
+    """The run: block of the release job's Checksums step, dedented."""
+    rel = job_block(text, "release")
+    m = re.search(r"- name: Checksums\n(?:        (?!run:).*\n)*        run: \|\n((?:          .*\n|\s*\n)+)", rel)
+    if not m:
+        raise AssertionError("no Checksums step with a run: | block in the release job")
+    return "\n".join(line[10:] for line in m.group(1).splitlines()) + "\n"
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("sha256sum") and shutil.which("sed") and os.name != "nt",
+                     "needs bash, sha256sum and sed")
+class ChecksumNames(unittest.TestCase):
+    """GitHub renames "~" to "." in release asset names (v2.9.1-rc2: 2.9.1~rc2 was served as 2.9.1.rc2), so the real
+    Checksums step of deb.yml is RUN on stand-in files and must list the names as the Release shows them, leave the files
+    themselves as they are, and check clean after the GitHub rename."""
+
+    FILES = [f"cue-media-engine_{{v}}_debian{d}_{a}{ext}" for d in ("12", "13") for a in ("amd64", "arm64")
+             for ext in (".deb", ".requirements.frozen.txt")]
+
+    def run_step(self, version):
+        script = checksums_script(WORKFLOW.read_text())
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        names = [f.format(v=version) for f in self.FILES]
+        for i, n in enumerate(names):
+            (d / n).write_bytes(f"stand-in {i} {n}\n".encode())
+        r = subprocess.run(["bash", "-e", "-c", script], cwd=d, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return d, names, (d / "SHA256SUMS").read_text()
+
+    def test_rc_names_as_on_the_release(self):
+        d, names, sums = self.run_step("2.9.2~rc1")
+        listed = [line.split("  ", 1)[1] for line in sums.splitlines()]
+        self.assertEqual(sorted(listed), sorted(n.replace("~", ".") for n in names))
+        self.assertNotIn("~", sums)
+        self.assertTrue(all((d / n).is_file() for n in names), "the files keep their names (control version 2.9.2~rc1)")
+        for line in sums.splitlines():
+            self.assertRegex(line, r"^[0-9a-f]{64}  cue-media-engine_2\.9\.2\.rc1_debian1[23]_(amd64|arm64)\.")
+        for n in names:                                   # what GitHub does on upload
+            (d / n).rename(d / n.replace("~", "."))
+        r = subprocess.run(["sha256sum", "-c", "--strict", "SHA256SUMS"], cwd=d, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_final_names_unchanged(self):
+        d, names, sums = self.run_step("2.9.2")
+        self.assertEqual(sorted(line.split("  ", 1)[1] for line in sums.splitlines()), sorted(names))
+        r = subprocess.run(["sha256sum", "-c", "--strict", "SHA256SUMS"], cwd=d, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_pipefail(self):
+        self.assertTrue(checksums_script(WORKFLOW.read_text()).startswith("set -o pipefail\n"),
+                        "a failing sha256sum must fail the step, not be hidden by the sed after it")
+
+    def test_upload_unchanged(self):
+        rel = job_block(WORKFLOW.read_text(), "release")
+        self.assertIn('--clobber -- *.deb *.requirements.frozen.txt SHA256SUMS', rel, "the files are uploaded as built")
+
+
 @unittest.skipUnless(shutil.which("sh") and os.name != "nt", "needs sh")
 class CiVersion(unittest.TestCase):
     """packaging/ci-version.sh, run directly against a stand-in cpl/config.py."""
