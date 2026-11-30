@@ -73,6 +73,7 @@ CFG = {
     "push_hold": False,              # queue messages while something is playing and send them together when nothing is
     "player_name": "",               # the name this player uses in push messages and the health report; empty = the machine's host name
     "health_preview_amber": True,    # Health panel: a configured Preview output that is missing makes the dot amber (Settings > System > Health and alerts)
+    "update_check": True,            # once a day, ask dl.cuemestage.com whether a newer release exists and show "Update available" in Settings (notice only: nothing is downloaded or installed; sends only "CueME/<version>"). false = never ask. config.json only (cpl/updatecheck.py)
     "import_normalise": True,        # wav/flac uploads with another sample rate, more than 16 bits or more than 2 channels are converted to 48 kHz 16-bit stereo
 }
 cfg_file = BASE / "config.json"
@@ -144,7 +145,7 @@ try:
     CFG["time_warning"] = warn_clean(CFG.get("time_warning"))
 except ValueError:
     CFG["time_warning"] = None
-for _k in ("watchdog", "health_preview_amber"):
+for _k in ("watchdog", "health_preview_amber", "update_check"):
     CFG[_k] = CFG.get(_k) not in (False, 0, "0", "false", "off", "no")
 PLAY_MODES = ("stop", "loop_playlist", "next_playlist", "shuffle")      # what a track does when it ends is per track (playlist["end_actions"])
 if CFG["play_mode"] not in PLAY_MODES:

@@ -55,6 +55,7 @@ from cpl.upload import (import_file, save_upload, space_error)      # moved to c
 from cpl import liveinput as lin      # the Live input (Duck only): lin.LI is the one instance
 from cpl import watchdog as wdg      # the audio watchdog (2.8.0): Heartbeat (a silent looped sound) and Watchdog (pure logic)
 from cpl import alerts      # push on state change (2.8.0): Notifier (state machine) and Poster (webhook, one worker thread)
+from cpl import updatecheck      # update notice (2.9.2): one GET of latest.json a day on its own thread; notice only
 from cpl import devwatch      # is the Live output still there, without enumerating devices while audio plays (2.8.0 follow-up)
 from cpl import audiodrv      # which audio driver SDL selected, for the health report (2.8.0 follow-up 3)
 from cpl import outalias      # labels, groups, hidden and live-only flags for output names (2.8.0 output-alias)
@@ -1499,6 +1500,9 @@ def _push_sanitize():
 _push_sanitize()
 POSTER = alerts.Poster(lambda: CFG["push_url"], log=lambda m: print(m, flush=True))
 ALERT = alerts.Notifier(CFG, lambda: player_name(), lambda: any(d.paused_at is None for d in decks), POSTER, log=lambda m: print(m, flush=True))
+UPDATE = updatecheck.Checker(lambda: CFG["update_check"], APP_VERSION,
+                             url=os.environ.get("CP_TEST_UPDATE_URL") or updatecheck.LATEST_URL,      # test hook, inert unless set: another latest.json (e.g. a local http server)
+                             busy=lambda: S.pending is not None, log=lambda m: print(m, flush=True))   # started in main(); never in tick() or on the event loop
 _STARTED = clock.monotonic()                  # uptime of the player
 COMP = {"last": None, "hdr": False}                         # when the Companion module last asked for /api/state (clock.monotonic()); None = never since the player started
 _hdisk = {"v": None, "t": -1e9, "busy": False}   # the media drive's free space, read in a thread and kept 30 s
@@ -2328,6 +2332,11 @@ def health_settings_json():
             "restarts": WD.total, "beats": HB.beats, "stalled": WD.stalled, "gave_up": WD.gave_up,
             "player_name": CFG["player_name"], "player_in_use": player_name(), "push": {"enabled": bool(CFG["push_enabled"]), "has_url": bool(CFG["push_url"]), "host": alerts.mask_url(CFG["push_url"]), "events": dict(CFG["push_events"]),
                      "hold": bool(CFG["push_hold"]), "queued": len(ALERT.held), "last_error": POSTER.last_error, "last_ok_at": POSTER.last_ok_at, "player": player_name()}}
+
+
+async def h_update(_):
+    """GET /api/update: the update notice for the Settings footer (read-only; not in /api/state, snapshot() or the Companion variables)."""
+    return web.json_response(UPDATE.info())
 
 
 async def h_health_get(_):
@@ -3476,6 +3485,7 @@ async def main():
         web.get("/api/settings/warning", h_warn_get),
         web.post("/api/settings/warning", h_warn_set),
         web.get("/api/settings/health", h_health_get),
+        web.get("/api/update", h_update),
         web.get("/api/health/report", h_health_report),
         web.post("/api/settings/health", h_health_set),
         web.post("/api/settings/health/push-test", h_push_test),
@@ -3547,6 +3557,7 @@ async def main():
             mirror.send({"cmd": "stop"})
         else:
             print(f"Mirror output {CFG['mirror_device']!r} not found; the mirror is off until you pick one on the web page")
+    UPDATE.start()                         # the update notice: its own daemon thread, first request 1 to 10 minutes from now (nothing when update_check is false)
     lin.start()                            # the Live input: its ring, the detector loop and the capture helper (only when an input device is chosen)
     try_resume()
     push(True)

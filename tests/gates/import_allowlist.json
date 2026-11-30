@@ -183,6 +183,9 @@
       "persist",
       "state",
       "upload"
+    ],
+    "updatecheck": [
+      "clock"
     ]
   }
 }
