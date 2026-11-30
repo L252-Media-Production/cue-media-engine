@@ -71,7 +71,14 @@ message when a secret or the variable is missing, when `packaging/apt-public-key
 key does not belong to that public key. The signing secrets are given to the signing step only, the R2 secrets to the upload
 step only; nothing echoes them and there is no `set -x`.
 
-The fingerprint is added here when the key is created.
+The repository key (created 2026-11-30, user ID `Cue Media Engine apt repository`):
+
+| Key | Fingerprint | Unspaced | Use, expiry |
+|---|---|---|---|
+| primary | `23AC B2D7 FD7D 2194 DD9E  0447 1608 3676 9D66 0E14` | `23ACB2D7FD7D2194DD9E0447160836769D660E14` | ed25519, certify only, no expiry |
+| signing subkey | `D1D6 70F1 D503 EF67 5253  BDFD 246B 1C75 20E0 3B7D` | `D1D670F1D503EF675253BDFD246B1C7520E03B7D` | ed25519, signing, expires **2028-11-29** |
+
+The public key file is `packaging/apt-public-key.asc`; the workflow refuses a signing key that does not belong to it.
 
 ## The signing key
 
@@ -125,8 +132,8 @@ cp apt-public-key.asc packaging/apt-public-key.asc
 git add packaging/apt-public-key.asc && git commit -m "Package: apt repository public key"
 ```
 
-Then replace the sentence "The fingerprint is added here when the key is created." above with the primary and subkey
-fingerprints.
+Then record the primary and subkey fingerprints (`gpg --fingerprint --with-subkey-fingerprints "$FPR"`) and the subkey expiry
+in the key table under "Configuration" above.
 
 ### Rotating the key
 
@@ -152,7 +159,7 @@ gpg --armor --export "$FPR" > apt-public-key.asc
 3. Only then switch the secret to the new subkey alone (the `!` exports exactly that subkey):
    `gpg --armor --export-secret-subkeys "$NEW!" > apt-signing-subkey.asc`, then `gh secret set APT_GPG_PRIVATE_KEY --env apt-signing < apt-signing-subkey.asc`
    (and the passphrase secret if it changed), then `shred -u apt-signing-subkey.asc`.
-4. Update the fingerprint line above.
+4. Update the key table under "Configuration" above (the new subkey fingerprint and expiry).
 
 To extend the old subkey instead (`gpg --quick-set-expire "$FPR" 2y <subkey fingerprint>`), publish the new public key the same
 way: a machine still holding the old key file sees the old expiry date and fails after it.
