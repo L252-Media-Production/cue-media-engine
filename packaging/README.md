@@ -1,30 +1,56 @@
 # Debian package (.deb)
 
-Builds `cue-media-engine_<version>_debian<12|13>_<amd64|arm64>.deb`, which installs Cue Media Engine as the systemd service
-`cue-media-engine`. The CI workflow `.github/workflows/deb.yml` builds all four (see [CI](#ci)).
+Builds `cue-media-engine_<version>_<amd64|arm64>.deb`, which installs Cue Media Engine as the systemd service `cue-media-engine`.
+The package carries its own Python, so ONE file per CPU installs on Debian 12 and 13 and Ubuntu 22.04 and 24.04 (since 2.9.3;
+2.9.2 and earlier were built per Debian release as `..._debian<12|13>_<arch>.deb` and depended on that release's `python3`).
+The CI workflow `.github/workflows/deb.yml` builds both (see [CI](#ci)).
 User guide: [Install from a .deb](../docs/wiki/Install-and-Run.md#install-from-a-deb-debian-12-and-13).
 
 ## Build
 
 ```
-packaging/build-deb.sh [--debian 12|13] [--arch amd64|arm64] [--out dist/deb]     # needs docker; defaults: 12, host arch
-LINT=1 packaging/build-deb.sh --debian 13                                          # also run lintian (report only)
-DEB_VERSION=2.9.1-rc2 packaging/build-deb.sh                                       # version 2.9.1~rc2 instead of APP_VERSION
+packaging/build-deb.sh [--arch amd64|arm64] [--out dist/deb]     # needs docker; default: the host's architecture
+LINT=1 packaging/build-deb.sh --arch arm64                       # also run lintian (report only); arm64 needs QEMU/binfmt on x86
+DEB_VERSION=2.9.1-rc2 packaging/build-deb.sh                     # version 2.9.1~rc2 instead of APP_VERSION
 ```
 
-`build-deb.sh` runs `build-in-container.sh` in `debian:<codename>` for the target architecture, with the repository mounted
-read-only. Output next to each `.deb`: `<name>.requirements.frozen.txt` and, with `LINT=1`, `<name>.lintian.txt`.
-`STAGE_ONLY=1 STAGE_DIR=<empty dir> bash packaging/build-in-container.sh` only assembles the tree (no Docker, no pip; used by
-`tests/test_deb_packaging.py`).
+`build-deb.sh` runs `build-in-container.sh` in `ubuntu:22.04` for the target architecture, with the repository mounted
+read-only. Ubuntu 22.04 has the oldest glibc (2.35) of the four targets, so the bundled Python and the manylinux wheels built
+there run on all of them. Output next to each `.deb`: `<name>.requirements.frozen.txt` and, with `LINT=1`, `<name>.lintian.txt`.
+`STAGE_ONLY=1 STAGE_DIR=<empty dir> bash packaging/build-in-container.sh` only assembles the tree (no Docker, no pip, no network;
+used by `tests/test_deb_packaging.py`); with `PYTHON_TARBALL=<file>` it also unpacks and trims the Python from that file (the
+SHA-256 is checked against the pin). A real build may also take `PYTHON_TARBALL` (a cached copy) instead of downloading.
+
+## The bundled Python
+
+`packaging/python-standalone.json` pins a [python-build-standalone](https://github.com/astral-sh/python-build-standalone) release:
+the release tag, the CPython version (3.12.x) and, per architecture, the `install_only_stripped` file name (`x86_64` for amd64,
+`aarch64` for arm64) and its SHA-256. The build downloads that file from the release, refuses on a hash mismatch, and unpacks it
+to `/opt/cue-media-engine/python/` (root-owned, part of the package). The pin is also shipped as
+`/usr/share/doc/cue-media-engine/python-standalone.json`. To move to a newer Python build: change the release, the version and both
+names and hashes (take the hashes from the release's `SHA256SUMS`), check the wheels as below, build, and run the golden audio test
+under it (packaging must never change the sound).
+
+Before choosing a minor version, every package in `requirements.txt` must have a binary wheel for it on both CPUs, e.g. for 3.12:
+`pip download --only-binary=:all: --python-version 3.12 --implementation cp --abi cp312 --platform manylinux_2_35_x86_64
+--platform manylinux_2_34_x86_64 ... --platform manylinux2014_x86_64 -r requirements.txt` (list every `manylinux_2_N` from 35
+down: with `--platform` pip does not fill in the older tags itself, and the `deno` wheel is `manylinux_2_27` only), and the same
+for `aarch64`.
+
+Removed from the unpacked Python (none of it is used by the player or by `venv`): `idlelib`, `tkinter`, `turtledemo`,
+`_tkinter` and the Tcl/Tk libraries and data, `pip` in the base interpreter (each venv gets its own pip from `ensurepip`), the `2to3`/`pydoc3` launchers,
+`include/`, `lib/pkgconfig`, `libpython3*.so` and `python3*-config` (the interpreter is statically linked), every `test`/`tests`
+folder and the shipped `__pycache__`. The stdlib is then compiled again with hash-based `.pyc` files (`unchecked-hash`), so the
+read-only interpreter never needs to write bytecode and the build stays repeatable.
 
 ## CI
 
-`.github/workflows/deb.yml` builds Debian 12 and 13 on amd64 and arm64 (four jobs, lintian on), version from
-`packaging/ci-version.sh`:
+`.github/workflows/deb.yml` builds amd64 (runner `ubuntu-24.04`) and arm64 (runner `ubuntu-24.04-arm`), each in `ubuntu:22.04`
+(two jobs, lintian on), version from `packaging/ci-version.sh`:
 
 | Started by | Package version | What it makes |
 |---|---|---|
-| a push to a `release/**` branch that changes `packaging/`, the workflow, `requirements.txt`, `player.py`, `cpl/` or `static/` | `<APP_VERSION>~ci.<7-char commit>`, e.g. `2.9.0~ci.b09456b` (sorts below `2.9.0`) | four run artifacts `deb-debian<12\|13>-<arch>` (`.deb`, frozen requirements, lintian report), nothing else |
+| a push to a `release/**` branch that changes `packaging/`, the workflow, `requirements.txt`, `player.py`, `cpl/` or `static/` | `<APP_VERSION>~ci.<7-char commit>`, e.g. `2.9.0~ci.b09456b` (sorts below `2.9.0`) | two run artifacts `deb-<arch>` (`.deb`, frozen requirements, lintian report), nothing else |
 | a manual run (`gh workflow run deb.yml`, only once the file is on `main`) | the same as a branch push | the same |
 | a `vX.Y.Z-rcN` tag | `X.Y.Z~rcN` | the artifacts, then a **draft** pre-release with the `.deb` files, frozen requirements and `SHA256SUMS` |
 | a `vX.Y.Z` tag | `X.Y.Z`; the job fails if that is not `APP_VERSION` in `cpl/config.py` | the artifacts, then a **draft** Release |
@@ -72,11 +98,16 @@ Stage a tree by hand (to look at it): `packaging/stage-download-tree.py --assets
 
 - `/opt/cue-media-engine/`: `player.py`, `requirements.txt`, `cpl/`, `static/` (tracked files only, from `git ls-files`) and
   `VERSION`. Root-owned; the folder itself is `cueme:cueme` so the player can write its data there.
-- `/usr/share/cue-media-engine/wheels/` and `requirements.frozen.txt`: every Python package as a binary wheel for that Debian
-  release and architecture. `postinst` builds `/opt/cue-media-engine/.venv` from them with `--no-index` (no internet needed).
-- The unit `cue-media-engine.service` (`/lib/systemd/system` on 12, `/usr/lib/systemd/system` on 13) and the conffile
+- `/opt/cue-media-engine/python/`: the bundled CPython 3.12 ([above](#the-bundled-python)), root-owned and read-only.
+- `/usr/share/cue-media-engine/wheels/` and `requirements.frozen.txt`: every Python package as a binary wheel for CPython 3.12
+  and that architecture. `postinst` builds `/opt/cue-media-engine/.venv` with `/opt/cue-media-engine/python/bin/python3 -m venv`
+  and installs from the wheels with `--no-index` (no internet needed). The stamp `.venv/requirements.installed` holds the
+  bundled interpreter's version and the frozen requirements; a venv whose interpreter is not the bundled one (a venv made with
+  the system `python3` by 2.9.2 or earlier) is created again.
+- The unit `cue-media-engine.service` in `/lib/systemd/system` (systemd reads it there on all four systems) and the conffile
   `/etc/default/cue-media-engine`.
-- `/usr/share/doc/cue-media-engine/`: `copyright` (the LICENSE), `NOTICE`, `README.md`, `changelog.gz`.
+- `/usr/share/doc/cue-media-engine/`: `copyright` (the LICENSE), `NOTICE`, `README.md`, `changelog.gz`,
+  `python-standalone.json`.
 - `DEBIAN/templates` and `DEBIAN/config` (from `packaging/templates` and `packaging/config`): the one install question, below.
 
 ## The install question (debconf)
@@ -108,10 +139,12 @@ edit `cache_ram_pct` in `config.json` and restart `cue-media-engine`.
 ## Decisions
 
 1. Install root `/opt/cue-media-engine`, because the player keeps its data next to `player.py` (`cpl/config.py` `BASE`).
-2. Python packages from a bundled wheelhouse, binary wheels only; the build fails if one is missing, or if a `.py` file does not
-   compile with that release's Python. `postinst` fails loudly if the venv cannot be created.
-3. `Depends: python3 (that release's version), python3-venv, ffmpeg, alsa-utils, adduser, debconf (>= 0.5) | debconf-2.0`. No Bluetooth or PulseAudio/PipeWire tool
-   is called by the player; `nice` and `taskset` are Essential.
+2. Its own Python (pinned python-build-standalone CPython 3.12) and the Python packages from a bundled wheelhouse, binary
+   wheels only; the build fails if one is missing, if the Python tarball's SHA-256 differs from the pin, or if a `.py` file does
+   not compile with the bundled Python. `postinst` fails loudly if the venv cannot be created.
+3. `Depends: ffmpeg, alsa-utils, adduser, debconf (>= 0.5) | debconf-2.0` (nothing about Python). No Bluetooth or
+   PulseAudio/PipeWire tool is called by the player; `nice` and `taskset` are Essential. Compressed with xz (`dpkg-deb -Zxz`), which
+   every target's dpkg reads.
 4. Service user `cueme` (system, member of `audio`, shell `nologin`), created idempotently and never removed.
 5. No sandboxing, real-time scheduling or CPU limits in the unit: those need their own audio test first.
 6. **Never restarts on upgrade** (a restart cuts the audio): fresh install `enable --now`; upgrade `daemon-reload` and a hint
@@ -120,5 +153,11 @@ edit `cache_ram_pct` in `config.json` and restart `cue-media-engine`.
    `elevenlabs.key`, `media/`); purge removes only `.venv`, `__pycache__` and `VERSION`. An old `companionplayer` install is
    never touched; if it is running, the new service is enabled but not started (same ports).
 
-Lintian: `dir-or-file-in-opt`, `maintainer-script-calls-systemctl` and `script-not-executable` are overridden on purpose
-(`lintian-overrides`); there are no other errors or warnings.
+Lintian (2.114, in the `ubuntu:22.04` build image): `dir-or-file-in-opt`, `maintainer-script-calls-systemctl` and
+`script-not-executable` are overridden on purpose, and so are the tags that come from the bundled Python (`embedded-library`,
+`unstripped-binary-or-object`, `hardening-no-pie`, `missing-dependency-on-libc`, `package-installs-python-pycache-dir`,
+`shell-script-fails-syntax-check`, `unusual-interpreter`; reasons in `lintian-overrides`); there are no other errors or warnings.
+A newer lintian (Debian 13's 2.122) also reports `aliased-location` for `/lib/systemd/system/cue-media-engine.service`: the unit
+stays there on purpose (one path that systemd reads on all four systems, and the path the 2.9.2 Debian 12 package used), and the
+override cannot be added because lintian 2.114 rejects an unknown tag.
+

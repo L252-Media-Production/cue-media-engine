@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""The Debian package (packaging/, 2.9.1), checked without Docker or network.
+"""The Debian package (packaging/, 2.9.1; one package per CPU with its own Python since 2.9.3), checked without Docker or network.
 
     python tests/test_deb_packaging.py          # exit 0 = all pass (skips cleanly without git, sh or bash)
 
   * packaging/build-in-container.sh is RUN with STAGE_ONLY=1 into a temp folder (no apt, no pip, no dpkg-deb): the staged file
     set is exactly the tracked player.py, requirements.txt, cpl/, static/ plus VERSION, the doc files, the unit, the
     /etc/default conffile, the lintian overrides and DEBIAN/; nothing from tests/, docs/, prompts/, no __pycache__, key or data.
+  * the bundled Python: packaging/python-standalone.json pins both CPUs (name pattern, SHA-256 format); STAGE_ONLY with a fake
+    tarball unpacks and trims it into opt/cue-media-engine/python and refuses a tarball whose SHA-256 differs from the pin.
+  * the control file depends on nothing Python; postinst builds the venv with the bundled interpreter (RUN with a fake one) and
+    never calls the system python3.
   * the version comes from APP_VERSION in cpl/config.py; DEB_VERSION=2.9.1-rc2 becomes 2.9.1~rc2 (VERSION keeps 2.9.1-rc2).
   * modes: maintainer scripts 0755, every other file 0644, folders 0755; the maintainer scripts pass sh -n, the build scripts bash -n.
   * the unit has the required keys and none of the sandboxing / real-time / limit keys; ExecStart runs the venv in /opt.
@@ -31,11 +35,16 @@ def app_version():
     return m.group(1)
 
 
-def stage(tmp, **env):
+def stage_run(tmp, **env):
     out = Path(tmp) / "root"
-    e = {k: v for k, v in os.environ.items() if k not in ("DEB_VERSION", "DEB_MAINTAINER", "ARCH", "DEBIAN_RELEASE")}
+    e = {k: v for k, v in os.environ.items() if k not in ("DEB_VERSION", "DEB_MAINTAINER", "ARCH", "PYTHON_TARBALL", "PYTHON_PIN")}
     e.update(STAGE_ONLY="1", STAGE_DIR=str(out), **env)
     r = subprocess.run(["bash", str(PK / "build-in-container.sh")], env=e, capture_output=True, text=True)
+    return out, r
+
+
+def stage(tmp, **env):
+    out, r = stage_run(tmp, **env)
     if r.returncode != 0:
         raise AssertionError("STAGE_ONLY build failed:\n" + r.stdout + r.stderr)
     return out
@@ -70,8 +79,8 @@ class Staged(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="cpdeb-")
-        cls.root = stage(Path(cls.tmp) / "a", DEBIAN_RELEASE="12", ARCH="amd64")
-        cls.rc = stage(Path(cls.tmp) / "b", DEBIAN_RELEASE="13", ARCH="arm64", DEB_VERSION="2.9.1-rc2")
+        cls.root = stage(Path(cls.tmp) / "a", ARCH="amd64")
+        cls.rc = stage(Path(cls.tmp) / "b", ARCH="arm64", DEB_VERSION="2.9.1-rc2")
 
     @classmethod
     def tearDownClass(cls):
@@ -84,13 +93,13 @@ class Staged(unittest.TestCase):
         self.assertIn("player.py", tracked)
         doc = "usr/share/doc/cue-media-engine/"
         expect = {f"{APP}/{f}" for f in tracked} | {f"{APP}/VERSION", doc + "copyright", doc + "NOTICE", doc + "README.md",
-                  doc + "changelog.gz", "etc/default/cue-media-engine", "usr/share/lintian/overrides/cue-media-engine",
+                  doc + "changelog.gz", doc + "python-standalone.json", "etc/default/cue-media-engine", "usr/share/lintian/overrides/cue-media-engine",
                   "DEBIAN/control", "DEBIAN/conffiles", "DEBIAN/postinst", "DEBIAN/prerm", "DEBIAN/postrm",
                   "DEBIAN/config", "DEBIAN/templates"}
-        for root, unit in ((self.root, "lib/systemd/system/cue-media-engine.service"),
-                           (self.rc, "usr/lib/systemd/system/cue-media-engine.service")):
+        for root in (self.root, self.rc):
             got = files_under(root)
-            self.assertEqual(got, expect | {unit}, "staged files differ from the expected set")
+            self.assertEqual(got, expect | {"lib/systemd/system/cue-media-engine.service"}, "staged files differ from the expected set")
+            self.assertNotIn(f"{APP}/python", {f.rsplit("/", 1)[0] for f in got}, "no python/ without PYTHON_TARBALL")
             for f in got:
                 parts = f.split("/")
                 for bad in ("tests", "docs", "prompts", "__pycache__", ".venv", ".claude", "companion-module", "deploy", "assets"):
@@ -118,13 +127,15 @@ class Staged(unittest.TestCase):
         self.assertEqual(c["Homepage"], "https://github.com/L252-Media-Production/cue-media-engine")
         self.assertEqual(c["Maintainer"], "L252 Media Production <support@cuemestage.com>")
         self.assertTrue(c["Installed-Size"].isdigit())
-        deps = [d.strip().split(" ")[0] for d in c["Depends"].split(",")]
-        for d in ("python3", "python3-venv", "ffmpeg", "alsa-utils", "adduser", "debconf"):
-            self.assertIn(d, deps)
-        self.assertIn("debconf (>= 0.5) | debconf-2.0", c["Depends"])
-        self.assertIn("python3 (>= 3.11), python3 (<< 3.12)", c["Depends"])
-        self.assertIn("python3 (>= 3.13), python3 (<< 3.14)", control(self.rc)["Depends"])
-        self.assertNotRegex((self.root / "DEBIAN" / "control").read_text(), r"@[A-Z_]+@")
+        for root in (self.root, self.rc):
+            self.assertEqual(control(root)["Depends"], "ffmpeg, alsa-utils, adduser, debconf (>= 0.5) | debconf-2.0")
+            self.assertNotRegex(control(root)["Depends"], r"python", "the package carries its own Python")
+            text = (root / "DEBIAN" / "control").read_text()
+            self.assertNotRegex(text, r"@[A-Z_]+@")
+            self.assertIn("CPython %s from python-build-standalone" % pin()["python"], text)
+            self.assertIn("Debian 12 and 13 and\n Ubuntu 22.04 and 24.04", text)
+        self.assertEqual(sorted(control(self.root)), sorted(["Package", "Version", "Architecture", "Maintainer", "Installed-Size",
+                                                             "Depends", "Section", "Priority", "Homepage", "Description"]))
 
     def test_modes(self):
         for root in (self.root, self.rc):
@@ -141,6 +152,234 @@ class Staged(unittest.TestCase):
     def test_mtimes_from_head_commit(self):
         t = int(subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%ct"], capture_output=True, text=True, check=True).stdout)
         self.assertEqual({int(p.lstat().st_mtime) for p in self.root.rglob("*")}, {t})
+
+
+PIN = PK / "python-standalone.json"
+
+
+def pin():
+    return json.loads(PIN.read_text())
+
+
+class Pin(unittest.TestCase):
+    """packaging/python-standalone.json: a python-build-standalone release, CPython 3.12, both CPUs with a SHA-256."""
+
+    def test_fields(self):
+        d = pin()
+        self.assertRegex(d["release"], r"^\d{8}$")
+        self.assertRegex(d["python"], r"^3\.12\.\d+$")
+        self.assertEqual(d["project"], "https://github.com/astral-sh/python-build-standalone")
+        self.assertEqual(sorted(d["files"]), ["amd64", "arm64"])
+        for arch, cpu in (("amd64", "x86_64"), ("arm64", "aarch64")):
+            f = d["files"][arch]
+            self.assertEqual(sorted(f), ["name", "sha256"])
+            self.assertEqual(f["name"], f"cpython-{d['python']}+{d['release']}-{cpu}-unknown-linux-gnu-install_only_stripped.tar.gz")
+            self.assertRegex(f["sha256"], r"^[0-9a-f]{64}$")
+        self.assertNotEqual(d["files"]["amd64"]["sha256"], d["files"]["arm64"]["sha256"])
+
+    def test_layout_for_sed(self):
+        """build-in-container.sh reads the pin with sed (no jq or python in the build image): one key per line, each CPU on one line."""
+        lines = PIN.read_text().splitlines()
+        for key in ("release", "python"):
+            self.assertEqual(len([l for l in lines if re.match(r'^\s*"%s":\s*"' % key, l)]), 1, key)
+        for arch in ("amd64", "arm64"):
+            line = [l for l in lines if re.match(r'^\s*"%s":\s*\{' % arch, l)]
+            self.assertEqual(len(line), 1, arch)
+            self.assertRegex(line[0], r'"name":\s*"[^"]+".*"sha256":\s*"[0-9a-f]{64}"')
+
+
+def fake_python_tarball(path, arch="amd64"):
+    """A stand-in python-build-standalone install_only tarball (a few of the real paths; the "interpreter" is a shell script)."""
+    import tarfile, io
+    cpu = {"amd64": "x86_64", "arm64": "aarch64"}[arch]
+    files = {
+        "python/bin/python3.12": "#!/bin/sh\necho fake\n",
+        "python/bin/pip3.12": "#!/bin/sh\n", "python/bin/idle3.12": "#!/bin/sh\n", "python/bin/pydoc3.12": "#!/bin/sh\n",
+        "python/bin/2to3-3.12": "#!/bin/sh\n",
+        "python/bin/python3.12-config": "#!/bin/sh\n",
+        "python/lib/python3.12/os.py": "", "python/lib/python3.12/LICENSE.txt": "PSF\n",
+        "python/lib/python3.12/encodings/__init__.py": "", "python/lib/python3.12/encodings/__pycache__/__init__.cpython-312.pyc": "x",
+        "python/lib/python3.12/idlelib/__init__.py": "", "python/lib/python3.12/tkinter/__init__.py": "",
+        "python/lib/python3.12/turtledemo/__init__.py": "", "python/lib/python3.12/ctypes/test/__init__.py": "",
+        f"python/lib/python3.12/lib-dynload/_tkinter.cpython-312-{cpu}-linux-gnu.so": "elf",
+        f"python/lib/python3.12/lib-dynload/_ssl.cpython-312-{cpu}-linux-gnu.so": "elf",
+        "python/lib/python3.12/site-packages/README.txt": "", "python/lib/python3.12/site-packages/pip/__init__.py": "",
+        "python/lib/python3.12/site-packages/pip-26.3.dist-info/METADATA": "",
+        "python/lib/python3.12/ensurepip/_bundled/pip-26.3-py3-none-any.whl": "whl",
+        "python/lib/libpython3.12.so.1.0": "elf", "python/lib/libtcl9.0.so": "elf", "python/lib/tcl9.0/init.tcl": "",
+        "python/lib/tk9.0/tk.tcl": "", "python/include/python3.12/Python.h": "", "python/lib/pkgconfig/python3.pc": "",
+        "python/share/terminfo/x/xterm": "ti",
+    }
+    links = {"python/bin/python3": "python3.12", "python/bin/python": "python3.12", "python/lib/libpython3.12.so": "libpython3.12.so.1.0"}
+    with tarfile.open(path, "w:gz") as tf:
+        for name, text in files.items():
+            data = text.encode()
+            ti = tarfile.TarInfo(name)
+            ti.size, ti.mode = len(data), 0o775 if "/bin/" in name else 0o664
+            tf.addfile(ti, io.BytesIO(data))
+        for name, target in links.items():
+            ti = tarfile.TarInfo(name)
+            ti.type, ti.linkname = tarfile.SYMTYPE, target
+            tf.addfile(ti)
+
+
+def sha256(path):
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+@unittest.skipUnless(HAVE and shutil.which("tar"), "needs git, sh, bash and tar")
+class BundledPython(unittest.TestCase):
+    """STAGE_ONLY with PYTHON_TARBALL (a fake tarball) and PYTHON_PIN (a pin with its hash): unpacked, trimmed, hash enforced."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cpdebpy-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def make(self, arch="amd64", sha=None):
+        d = pin()
+        name = d["files"][arch]["name"]
+        tb = self.tmp / name
+        fake_python_tarball(tb, arch)
+        d["files"][arch]["sha256"] = sha or sha256(tb)
+        p = self.tmp / "pin.json"
+        lines = ["{"] + [f'  "{k}": {json.dumps(d[k])},' for k in ("project", "release", "python")] + ['  "files": {']
+        lines += [f'    "{a}": {json.dumps(d["files"][a])}' + ("," if a == "amd64" else "") for a in ("amd64", "arm64")]
+        p.write_text("\n".join(lines + ["  }", "}"]) + "\n")
+        return tb, p
+
+    def test_unpacked_and_trimmed(self):
+        for arch in ("amd64", "arm64"):
+            with self.subTest(arch=arch):
+                tb, p = self.make(arch)
+                root = stage(self.tmp / arch, ARCH=arch, PYTHON_TARBALL=str(tb), PYTHON_PIN=str(p))
+                py = root / APP / "python"
+                got = {f[len(APP) + 1:] for f in files_under(root) if f.startswith(APP + "/python/")}
+                cpu = {"amd64": "x86_64", "arm64": "aarch64"}[arch]
+                self.assertEqual(got, {"python/bin/python3.12", "python/bin/python3", "python/bin/python",
+                                       "python/lib/python3.12/os.py", "python/lib/python3.12/LICENSE.txt",
+                                       "python/lib/python3.12/encodings/__init__.py",
+                                       f"python/lib/python3.12/lib-dynload/_ssl.cpython-312-{cpu}-linux-gnu.so",
+                                       "python/lib/python3.12/site-packages/README.txt",
+                                       "python/lib/python3.12/ensurepip/_bundled/pip-26.3-py3-none-any.whl",
+                                       "python/share/terminfo/x/xterm"})
+                self.assertTrue((py / "bin/python3").is_symlink())
+                self.assertEqual(os.readlink(py / "bin/python3"), "python3.12")
+                for f in ("bin/python3.12",):
+                    self.assertEqual(stat.S_IMODE((py / f).stat().st_mode), 0o755, f)
+                for f in ("lib/python3.12/os.py", f"lib/python3.12/lib-dynload/_ssl.cpython-312-{cpu}-linux-gnu.so"):
+                    self.assertEqual(stat.S_IMODE((py / f).stat().st_mode), 0o644, f)
+                self.assertEqual({stat.S_IMODE(q.stat().st_mode) for q in py.rglob("*") if q.is_dir()}, {0o755})
+
+    def test_hash_mismatch_refused(self):
+        tb, p = self.make(sha="0" * 64)
+        out, r = stage_run(self.tmp / "x", ARCH="amd64", PYTHON_TARBALL=str(tb), PYTHON_PIN=str(p))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("SHA-256 mismatch", r.stderr)
+        self.assertIn("Refusing to build", r.stderr)
+
+    def test_real_pin_refuses_a_fake(self):
+        tb, _ = self.make()
+        out, r = stage_run(self.tmp / "y", ARCH="amd64", PYTHON_TARBALL=str(tb))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("SHA-256 mismatch", r.stderr)
+
+    def test_pin_override_only_in_stage_only(self):
+        b = (PK / "build-in-container.sh").read_text()
+        i = b.index('PIN=${PYTHON_PIN:-$PIN}')
+        self.assertLess(b.index('if [ "${STAGE_ONLY:-}" = 1 ]; then'), i)
+        self.assertLess(i, b.index("/etc/os-release"), "PYTHON_PIN is read only in the STAGE_ONLY branch")
+        self.assertIn('[ "$got" = "$PBS_SHA" ] || die "SHA-256 mismatch', b)
+        self.assertIn('BASE="${PKG}_${VERSION}_${ARCH}"', b)
+        self.assertIn("dpkg-deb --root-owner-group -Zxz --build", b)
+        self.assertIn("UNIT_DIR=lib/systemd/system ", b)
+        self.assertNotRegex(b, r"DEBIAN_RELEASE|debian_version|PYTHON_DEP|PY_NEXT")
+
+
+# A stand-in interpreter for the postinst venv test: answers the version questions, makes a "venv" (a copy of itself), logs pip.
+FAKE_PY = r"""#!/bin/sh
+echo "$0 $*" >> "$FAKE_LOG"
+case "$1" in
+    -c) case "$2" in
+            *base_prefix*) cat "$(dirname "$0")/../info" 2>/dev/null || echo "3.12 $FAKE_BASE" ;;
+            *"version_info[:3]"*) echo "python 3.12.16" ;;
+        esac ;;
+    -m) case "$2" in
+            venv) mkdir -p "$3/bin"; cp "$0" "$3/bin/python"; chmod 0755 "$3/bin/python" ;;
+        esac ;;
+esac
+"""
+
+
+@unittest.skipUnless(HAVE, "needs git, sh and bash")
+class PostinstVenv(unittest.TestCase):
+    """postinst make_venv RUN against a fake bundled interpreter, with a PATH python3 that must never be called."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cpdebvenv-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.app, self.share, self.sysbin = self.tmp / "app", self.tmp / "share", self.tmp / "sysbin"
+        (self.app / "python" / "bin").mkdir(parents=True)
+        self.share.mkdir()
+        self.sysbin.mkdir()
+        (self.share / "requirements.frozen.txt").write_text("numpy==2.5.5\npygame==2.6.1\n")
+        for p, text in ((self.app / "python/bin/python3", FAKE_PY), (self.sysbin / "python3", '#!/bin/sh\necho "SYSTEM python3 $*" >> "$FAKE_LOG"\necho "3.13 /usr"\n')):
+            p.write_text(text)
+            p.chmod(0o755)
+        post = (PK / "postinst").read_text()
+        head = re.search(r"^APP=/opt/cue-media-engine\n(.*?)^UNIT=", post, re.M | re.S).group(1)
+        self.assertIn('PYTHON="$APP/python/bin/python3"', head)
+        one_line = re.search(r"^pyver\(\) \{.*\}$", post, re.M).group(0)
+        fns = "\n".join([one_line] + [f"{n}() {{\n{function_body(post, n)}}}" for n in ("fail", "stamp_text", "make_venv")])
+        self.assertIn("SHARE=/usr/share/cue-media-engine\n", head)
+        (self.tmp / "run").write_text(f"set -e\nAPP={self.app}\n{head}SHARE={self.share}\n{fns}\nmake_venv\n")
+
+    def run_it(self):
+        log = self.tmp / "log"
+        log.write_text("")
+        env = dict(os.environ, FAKE_LOG=str(log), FAKE_BASE=str(self.app / "python"), PATH=f"{self.sysbin}:{os.environ['PATH']}")
+        r = subprocess.run(["sh", str(self.tmp / "run")], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        text = log.read_text()
+        self.assertNotIn("SYSTEM python3", text, "postinst must never use the system python3")
+        return text, r.stdout
+
+    def test_fresh_then_unchanged(self):
+        log, _ = self.run_it()
+        bundled = str(self.app / "python/bin/python3")
+        self.assertIn(f"{bundled} -m venv {self.app}/.venv", log)
+        self.assertIn(f"{self.app}/.venv/bin/python -m pip install --no-index --find-links {self.share}/wheels", log)
+        self.assertEqual((self.app / ".venv/requirements.installed").read_text(), "python 3.12.16\nnumpy==2.5.5\npygame==2.6.1\n")
+        log, _ = self.run_it()                                         # same interpreter, same wheelhouse: nothing to do
+        self.assertNotIn("pip install", log)
+        self.assertNotIn("-m venv", log)
+
+    def test_old_venv_from_system_python_is_replaced(self):
+        old = self.app / ".venv"
+        (old / "bin").mkdir(parents=True)
+        (old / "bin/python").write_text(FAKE_PY)
+        (old / "bin/python").chmod(0o755)
+        (old / "info").write_text("3.13 /usr\n")                       # what a 2.9.2 venv (Debian 13 python3) answers
+        (old / "requirements.installed").write_text("numpy==2.5.5\npygame==2.6.1\n")
+        (old / "stale").write_text("")
+        log, out = self.run_it()
+        self.assertIn("was not made with the bundled Python", out)
+        self.assertFalse((old / "stale").exists(), "the old venv is removed")
+        self.assertIn("-m venv", log)
+        self.assertIn("pip install", log)
+
+    def test_new_python_patch_reinstalls(self):
+        self.run_it()
+        stamp = self.app / ".venv/requirements.installed"
+        stamp.write_text(stamp.read_text().replace("3.12.16", "3.12.15"))
+        log, _ = self.run_it()
+        self.assertNotIn("-m venv", log, "same minor version: the venv is kept")
+        self.assertIn("pip install", log)
+
+    def test_no_system_python_in_code(self):
+        code = " ".join(code_only((PK / "postinst").read_text()))
+        self.assertNotRegex(code, r"(^|[\s;|&(])python3(\s|$)", "postinst calls python3 from PATH")
+        self.assertIn('"$PYTHON" -m venv "$VENV"', (PK / "postinst").read_text())
 
 
 @unittest.skipUnless(HAVE, "needs git, sh and bash")
@@ -510,6 +749,24 @@ class Workflow(unittest.TestCase):
         self.assertIn("LINT: \"1\"", build)
         self.assertIn("timeout-minutes: 45", build)
 
+    def test_matrix_arch_only(self):
+        build = job_block(self.text, "build")
+        self.assertIn("    name: Package ${{ matrix.arch }}\n", build)
+        self.assertIn("        arch: [amd64, arm64]\n", build)
+        self.assertRegex(build, r"- arch: amd64\n\s+runner: ubuntu-24\.04\n")
+        self.assertRegex(build, r"- arch: arm64\n\s+runner: ubuntu-24\.04-arm\n")
+        self.assertIn('run: packaging/build-deb.sh --arch "$ARCH" --out dist/deb', build)
+        self.assertIn("name: deb-${{ matrix.arch }}\n", build)
+        self.assertNotRegex(self.text, r"matrix\.debian|DEBIAN_RELEASE|--debian|debian1[23]")
+        self.assertIn("IMAGE=ubuntu:22.04\n", (PK / "build-deb.sh").read_text())
+        self.assertNotIn("--debian", (PK / "build-deb.sh").read_text())
+
+    def test_release_draft_and_notes(self):
+        rel = job_block(self.text, "release")
+        self.assertIn("--draft", rel)
+        self.assertIn("Debian 12 and 13 and Ubuntu 22.04 and 24.04, amd64 and arm64", rel)
+        self.assertIn("cue-media-engine_<version>_<amd64|arm64>.deb", rel)
+
 
 def checksums_script(text):
     """The run: block of the release job's Checksums step, dedented."""
@@ -527,8 +784,7 @@ class ChecksumNames(unittest.TestCase):
     Checksums step of deb.yml is RUN on stand-in files and must list the names as the Release shows them, leave the files
     themselves as they are, and check clean after the GitHub rename."""
 
-    FILES = [f"cue-media-engine_{{v}}_debian{d}_{a}{ext}" for d in ("12", "13") for a in ("amd64", "arm64")
-             for ext in (".deb", ".requirements.frozen.txt")]
+    FILES = [f"cue-media-engine_{{v}}_{a}{ext}" for a in ("amd64", "arm64") for ext in (".deb", ".requirements.frozen.txt")]
 
     def run_step(self, version):
         script = checksums_script(WORKFLOW.read_text())
@@ -548,7 +804,7 @@ class ChecksumNames(unittest.TestCase):
         self.assertNotIn("~", sums)
         self.assertTrue(all((d / n).is_file() for n in names), "the files keep their names (control version 2.9.2~rc1)")
         for line in sums.splitlines():
-            self.assertRegex(line, r"^[0-9a-f]{64}  cue-media-engine_2\.9\.2\.rc1_debian1[23]_(amd64|arm64)\.")
+            self.assertRegex(line, r"^[0-9a-f]{64}  cue-media-engine_2\.9\.2\.rc1_(amd64|arm64)\.")
         for n in names:                                   # what GitHub does on upload
             (d / n).rename(d / n.replace("~", "."))
         r = subprocess.run(["sha256sum", "-c", "--strict", "SHA256SUMS"], cwd=d, capture_output=True, text=True)
