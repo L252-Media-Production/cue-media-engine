@@ -5,3 +5,18 @@ cue-media-engine: dir-or-file-in-opt
 cue-media-engine: maintainer-script-calls-systemctl
 # player.py and cpl/legacy.py carry a #! line but are always run as "python player.py"; all app files are 0644 on purpose.
 cue-media-engine: script-not-executable
+# The bundled Python (/opt/cue-media-engine/python, python-build-standalone; packaging/README.md "The bundled Python") is a
+# self-contained interpreter, not a Debian python3: it is linked statically with its own zlib, bzip2, expat and ncurses, keeps the
+# symbols its extension modules need, is not PIE, needs nothing but glibc 2.35 (every target has it), and ships hash-based .pyc
+# files on purpose (the folder is read-only for the service user). Its stdlib has polyglot and #!python files that are never run.
+# Context "*": lintian 2.114 (ubuntu:22.04, the build image) prints a plain path, newer lintian a [pointer]; "*" matches both. The
+# app itself is plain Python, so these tags can only come from the bundled interpreter.
+cue-media-engine: embedded-library *
+cue-media-engine: unstripped-binary-or-object *
+cue-media-engine: hardening-no-pie [opt/cue-media-engine/python/bin/python3.12]
+cue-media-engine: missing-dependency-on-libc *
+cue-media-engine: package-installs-python-pycache-dir *
+cue-media-engine: shell-script-fails-syntax-check *
+cue-media-engine: unusual-interpreter python [opt/cue-media-engine/python/*]
+# The unit is in /lib/systemd/system for all four targets (packaging/README.md). Trixie's lintian reports aliased-location for it;
+# it cannot be overridden here, because lintian 2.114 in the build image does not know that tag and calls the override malformed.

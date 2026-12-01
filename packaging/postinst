@@ -1,6 +1,6 @@
 #!/bin/sh
 # postinst for cue-media-engine (packaging/README.md). POSIX sh, idempotent.
-# Fresh install: create the cueme user, the venv from the bundled wheelhouse, enable and start the service.
+# Fresh install: create the cueme user, the venv (bundled Python + bundled wheelhouse), enable and start the service.
 # Upgrade: update the venv, daemon-reload, and NEVER restart (a restart cuts the audio, possibly during a show).
 # The debconf answer (packaging/config) is used only on a fresh install with no config.json: see write_cache_share.
 set -e
@@ -8,6 +8,7 @@ set -e
 
 APP=/opt/cue-media-engine
 SHARE=/usr/share/cue-media-engine
+PYTHON="$APP/python/bin/python3"                # the package's own Python (python-build-standalone); never the system's
 VENV="$APP/.venv"
 STAMP="$VENV/requirements.installed"
 UNIT=cue-media-engine.service
@@ -40,26 +41,35 @@ make_user() {
     fi
 }
 
-pyver() { "$1" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true; }
+# "3.12 /opt/cue-media-engine/python": the minor version and the base interpreter. A venv made by an older package with the
+# system python3 (2.9.2 and earlier) prints another line, so it is made again with the bundled one.
+pyver() { "$1" -c 'import sys; print("%d.%d %s" % (sys.version_info[0], sys.version_info[1], sys.base_prefix))' 2>/dev/null || true; }
+
+# What the stamp holds: the bundled interpreter's full version, then the frozen requirements.
+stamp_text() {
+    "$PYTHON" -c 'import sys; print("python %d.%d.%d" % sys.version_info[:3])'
+    cat "$SHARE/requirements.frozen.txt"
+}
 
 make_venv() {
-    want=$(pyver python3)
-    [ -n "$want" ] || fail "python3 does not run; cannot create $VENV"
+    [ -x "$PYTHON" ] || fail "$PYTHON is missing; reinstall the package"
+    want=$(pyver "$PYTHON")
+    [ -n "$want" ] || fail "the bundled Python $PYTHON does not run; cannot create $VENV"
     if [ -d "$VENV" ] && [ "$(pyver "$VENV/bin/python")" != "$want" ]; then
-        echo "cue-media-engine: $VENV does not match python $want (system upgrade?); creating it again"
+        echo "cue-media-engine: $VENV was not made with the bundled Python ($want); creating it again"
         rm -rf "$VENV"
     fi
-    if [ -x "$VENV/bin/python" ] && [ -f "$STAMP" ] && cmp -s "$STAMP" "$SHARE/requirements.frozen.txt"; then
-        return 0                                    # already installed from this exact wheelhouse
+    if [ -x "$VENV/bin/python" ] && [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$(stamp_text)" ]; then
+        return 0                                    # already installed from this exact wheelhouse with this interpreter
     fi
     if [ ! -x "$VENV/bin/python" ]; then
-        python3 -m venv "$VENV" || fail "'python3 -m venv $VENV' failed (is python3-venv installed?)"
+        "$PYTHON" -m venv "$VENV" || fail "'$PYTHON -m venv $VENV' failed"
     fi
     "$VENV/bin/python" -m pip install --no-index --find-links "$SHARE/wheels" \
         --disable-pip-version-check --no-cache-dir --no-input --quiet \
         -r "$SHARE/requirements.frozen.txt" \
         || fail "installing the Python packages from $SHARE/wheels into $VENV failed (output above). Nothing was downloaded: the package carries every wheel it needs."
-    cp "$SHARE/requirements.frozen.txt" "$STAMP"
+    stamp_text > "$STAMP"
 }
 
 precompile() {
