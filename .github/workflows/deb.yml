@@ -1,5 +1,6 @@
-# Debian packages (packaging/README.md, "CI"): build the .deb for Debian 12 and 13 on amd64 and arm64.
-#   - push to release/** that touches the package inputs (paths below): build and upload the four artifacts, version
+# Debian packages (packaging/README.md, "CI"): build one .deb per CPU (amd64, arm64) in ubuntu:22.04; each carries its own
+# Python and installs on Debian 12 and 13 and Ubuntu 22.04 and 24.04.
+#   - push to release/** that touches the package inputs (paths below): build and upload the two artifacts, version
 #     <APP_VERSION>~ci.<commit>; nothing else (no Release).
 #   - push of a v* tag: version from the tag (packaging/ci-version.sh), then attach the files to a DRAFT GitHub Release
 #     (JC publishes it by hand). A final vX.Y.Z tag must equal APP_VERSION.
@@ -34,13 +35,12 @@ permissions:
 
 jobs:
   build:
-    name: Debian ${{ matrix.debian }} ${{ matrix.arch }}
+    name: Package ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        debian: ["12", "13"]
         arch: [amd64, arm64]
         include:
           - arch: amd64
@@ -65,13 +65,12 @@ jobs:
       - name: Build the package (with lintian)
         env:
           LINT: "1"
-          DEBIAN_RELEASE: ${{ matrix.debian }}
           ARCH: ${{ matrix.arch }}
-        run: packaging/build-deb.sh --debian "$DEBIAN_RELEASE" --arch "$ARCH" --out dist/deb
+        run: packaging/build-deb.sh --arch "$ARCH" --out dist/deb
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: deb-debian${{ matrix.debian }}-${{ matrix.arch }}
+          name: deb-${{ matrix.arch }}
           path: |
             dist/deb/*.deb
             dist/deb/*.requirements.frozen.txt
@@ -116,6 +115,6 @@ jobs:
             pre=""
             case "$TAG" in *-rc*) pre="--prerelease" ;; esac
             gh release create "$TAG" --repo "$REPO" --draft $pre --verify-tag --title "Cue Media Engine $TAG" \
-              --notes "Debian packages for Debian 12 and 13, amd64 and arm64. Check the files with: sha256sum -c SHA256SUMS --ignore-missing. Install: sudo apt install ./cue-media-engine_<version>_debian<12|13>_<arch>.deb (docs/wiki/Install-and-Run.md)."
+              --notes "Packages for Debian 12 and 13 and Ubuntu 22.04 and 24.04, amd64 and arm64 (one .deb per CPU; each carries its own Python). Check the files with: sha256sum -c SHA256SUMS --ignore-missing. Install: sudo apt install ./cue-media-engine_<version>_<amd64|arm64>.deb (docs/wiki/Install-and-Run.md)."
           fi
           gh release upload "$TAG" --repo "$REPO" --clobber -- *.deb *.requirements.frozen.txt SHA256SUMS
