@@ -2,6 +2,10 @@
 
 Newest first. The player (`player.py` + `static/`) and the Companion module share the major.minor version; the module warns when they differ.
 
+## 2.9.3 (in progress)
+
+- Packaging: the publish workflows no longer fail on the repository's own `assets/` folder
+
 ## 2.9.2 (2026-11-30, release candidate v2.9.2-rc1)
 
 Web page, packaging and update notice: no audio change (the audio spec is unchanged). APP_VERSION is 2.9.2; the Companion module is 2.9.2 too, version aligned, nothing else changed.
