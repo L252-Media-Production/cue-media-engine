@@ -108,11 +108,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir assets
+          mkdir release-files
           # the frozen requirements are named <package>.requirements.frozen.txt, hence the leading *
-          gh release download "$TAG" --repo "$REPO" --dir assets \
+          gh release download "$TAG" --repo "$REPO" --dir release-files \
             --pattern '*.deb' --pattern SHA256SUMS --pattern '*requirements.frozen*'
-          cd assets
+          cd release-files
           ls -l
           sha256sum -c SHA256SUMS
 
@@ -120,7 +120,7 @@ jobs:
         run: |
           latest=""
           [ "$PRERELEASE" = false ] && latest="--latest"
-          python3 packaging/stage-download-tree.py --assets assets --out staged --version "$DEB_VERSION" \
+          python3 packaging/stage-download-tree.py --assets release-files --out staged --version "$DEB_VERSION" \
             --base-url "$DL_BASE_URL" --release-url "$RELEASE_URL" --published "$PUBLISHED" $latest
           cat staged/cache-control.json
 

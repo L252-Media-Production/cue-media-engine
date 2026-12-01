@@ -58,6 +58,11 @@ def main():
               + "".join(f" (SKIPPED: {m})" for m in aptskip))
         if papt:
             print(rapt.stderr[-3000:])
+        rwd = subprocess.run([sys.executable, "-I", str(HERE / "test_workflow_dirs.py")], capture_output=True, text=True)
+        pwd_ = rwd.returncode
+        print("publish workflows mkdir no tracked name (tests/test_workflow_dirs.py): " + ("FAIL" if pwd_ else "PASS"))
+        if pwd_:
+            print(rwd.stderr[-3000:])
         pv = subprocess.run([sys.executable, "-I", str(HERE / "test_module_version.py")], capture_output=True).returncode
         print("player / module version (tests/test_module_version.py): " + ("PASS" if pv == 0 else "FAIL"))
         pk = subprocess.run([sys.executable, "-I", str(HERE / "test_cold_start.py")], capture_output=True).returncode
@@ -69,7 +74,7 @@ def main():
         if p311:
             print(r311.stderr[-3000:])
         pm = module_tests()
-        pe = pe or pc or pg or ps or pn or ph or pl or pdk or pdeb or pdl or papt or pv or pk or p311 or pm
+        pe = pe or pc or pg or ps or pn or ph or pl or pdk or pdeb or pdl or papt or pwd_ or pv or pk or p311 or pm
         code = int(code) or pe
     return int(code)
 

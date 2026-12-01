@@ -101,9 +101,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir assets
-          gh release download "$TAG" --repo "$REPO" --dir assets --pattern '*.deb' --pattern SHA256SUMS
-          cd assets
+          mkdir release-files
+          gh release download "$TAG" --repo "$REPO" --dir release-files --pattern '*.deb' --pattern SHA256SUMS
+          cd release-files
           ls -l
           sha256sum -c --ignore-missing SHA256SUMS
           for p in debian12_amd64 debian12_arm64 debian13_amd64 debian13_arm64; do
@@ -144,7 +144,7 @@ jobs:
       - name: Build the repository tree
         run: |
           set -euo pipefail
-          python3 packaging/apt-repo.py add --repo repo --version "$DEB_VERSION" assets/*.deb
+          python3 packaging/apt-repo.py add --repo repo --version "$DEB_VERSION" release-files/*.deb
           python3 packaging/apt-repo.py release --repo repo
           python3 packaging/apt-repo.py key --repo repo --public-key packaging/apt-public-key.asc
           find repo -type f | sort
