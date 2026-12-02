@@ -112,8 +112,8 @@ side never counts); `checked` is when that answer was read; `release_url` is giv
 
 Source: `cpl/updatecheck.py` (`Checker`, started by `main()` as `legacy.UPDATE`, on its own daemon thread named `updatecheck`). It fetches
 `https://dl.cuemestage.com/cue-media-engine/latest/latest.json`, whose shape is written by `packaging/stage-download-tree.py`:
-`{"version", "published", "release_url", "files": {"debian<12|13>_<arch>": {"url", "sha256", "size"}}}`; only `version` and `release_url`
-are read. Request: GET, headers `User-Agent: CueME/<APP_VERSION>` and `Accept: application/json` only, timeout 10 s, body at most 64 KB,
+`{"version", "published", "release_url", "files": {"<amd64|arm64>": {"url", "sha256", "size"}}}` (2.9.1 and 2.9.2 wrote the keys `debian<12|13>_<arch>`); only `version` and
+`release_url` are read, so the keys do not matter here. Request: GET, headers `User-Agent: CueME/<APP_VERSION>` and `Accept: application/json` only, timeout 10 s, body at most 64 KB,
 `Content-Type: application/json` only. Schedule: first a random 1 to 10 minutes after start, then every 24 hours from that slot; a failed slot is
 retried once after 1 hour; the request waits 5 s while a track is being started (`S.pending`). Failures (DNS, network, timeout, HTTP status,
 content type, size, JSON, version, release_url) are logged as one `Update check [debug]: …` line per kind per day and are otherwise silent.

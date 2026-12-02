@@ -43,31 +43,33 @@ WantedBy=multi-user.target
 ```
 Then `sudo systemctl enable --now cue-media-engine`. Adjust `User` and paths to match your setup.
 
-## Install from a .deb (Debian 12 and 13)
-For Debian 12 (bookworm) and 13 (trixie), on amd64 (a NUC or PC) and arm64 (a 64-bit Raspberry Pi OS). The package carries
-every Python package it needs, so the machine needs **no internet connection** to install it (apt only needs `python3`,
-`python3-venv`, `ffmpeg`, `alsa-utils` and `adduser`, which are usually there or on the install medium).
+## Install from a .deb (Debian 12 and 13, Ubuntu 22.04 and 24.04)
+One package per CPU, for **Debian 12 and 13 and Ubuntu 22.04 and 24.04**, on amd64 (a NUC or PC) and arm64 (a 64-bit
+Raspberry Pi OS or Ubuntu). Other Debian or Ubuntu releases (for example Debian 11 or Ubuntu 20.04, 25.04) are not tested; they
+may work, but nobody has tried. The package carries its own Python and every Python package it needs, so the machine needs
+**no internet connection** to install it and does not depend on the system's Python (apt only needs `ffmpeg`, `alsa-utils` and
+`adduser`, which are usually there or on the install medium).
 
-1. Download the file for your Debian version and architecture. The latest release is always at the same address, with no
-   version in the file name:
+1. Download the file for your architecture (`dpkg --print-architecture` prints `amd64` or `arm64`). The latest release is
+   always at the same address, with no version in the file name:
    ```
-   wget -O /tmp/cueme.deb https://dl.cuemestage.com/cue-media-engine/latest/cue-media-engine_debian<12|13>_<arch>.deb
+   wget -O /tmp/cueme.deb https://dl.cuemestage.com/cue-media-engine/latest/cue-media-engine_<arch>.deb
    sudo apt install /tmp/cueme.deb
    ```
-   (`dpkg --print-architecture` and `cat /etc/debian_version` tell you which one.) Or let the machine pick the file itself:
+   Or let the machine pick the file itself:
    ```
-   . /etc/os-release
-   f=cue-media-engine_debian${VERSION_ID}_$(dpkg --print-architecture).deb
+   f=cue-media-engine_$(dpkg --print-architecture).deb
    wget -O /tmp/$f https://dl.cuemestage.com/cue-media-engine/latest/$f
    sudo apt install /tmp/$f
    ```
    Both install right away (the question in step 3 comes up). Next to the packages are `latest/SHA256SUMS` (with these same
    file names) and `latest/latest.json` (the version, the date and each file's address, SHA-256 and size). Older versions stay
    at `https://dl.cuemestage.com/cue-media-engine/releases/<version>/` with their original file names, and the project's
-   **Releases** page on GitHub keeps the same files, for example `cue-media-engine_2.9.1_debian12_amd64.deb` and
-   `SHA256SUMS`.
+   **Releases** page on GitHub keeps the same files, for example `cue-media-engine_2.9.3_amd64.deb` and `SHA256SUMS`.
+   (2.9.1 and 2.9.2 were published with a file per Debian version, `cue-media-engine_<version>_debian<12|13>_<arch>.deb`; those
+   names stay under `releases/`.)
 2. Check the download: `sha256sum -c SHA256SUMS --ignore-missing` must print `OK` for your file.
-3. Install: `sudo apt install ./cue-media-engine_2.9.1_debian12_amd64.deb` (the `./` matters). A first install can ask one
+3. Install: `sudo apt install ./cue-media-engine_2.9.3_amd64.deb` (the `./` matters). A first install can ask one
    question, the share of the machine's RAM for the track cache (10 to 90 %, default 25; see the track cache notes below). Press
    Enter to keep 25. With no terminal (or `DEBIAN_FRONTEND=noninteractive`) the default 25 is used without asking. To give the
    answer in advance, before installing: `echo "cue-media-engine cue-media-engine/cache_ram_pct string 50" | sudo debconf-set-selections`. An answer other than 25
@@ -75,8 +77,9 @@ every Python package it needs, so the machine needs **no internet connection** t
 4. Open `http://<host>:8080`. `systemctl status cue-media-engine` shows the service; `journalctl -u cue-media-engine -f` its log.
 
 What is installed where:
-- `/opt/cue-media-engine/`: the program (`player.py`, `cpl/`, `static/`, `VERSION`) and its Python environment `.venv`, made
-  at install time from the wheels in `/usr/share/cue-media-engine/wheels/`.
+- `/opt/cue-media-engine/`: the program (`player.py`, `cpl/`, `static/`, `VERSION`), the package's own Python (CPython 3.12,
+  in `python/`) and the environment `.venv` made from it at install time from the wheels in
+  `/usr/share/cue-media-engine/wheels/`. The system's Python is never used.
 - **Your data lives in the same folder**: `config.json`, `state.json`, `playlists.json`, `durations.json`, `resume.json`,
   `elevenlabs.key` and `media/library/`. The folder belongs to the user `cueme`; the program files belong to root.
 - The service `cue-media-engine` runs as the system user `cueme` (member of `audio`), starts at boot and restarts 2 seconds
@@ -123,7 +126,7 @@ printf 'Types: deb\nURIs: https://dl.cuemestage.com/apt\nSuites: %s\nComponents:
 sudo apt update && sudo apt install cue-media-engine
 ```
 The first line makes the folder for the key, the second downloads the repository's public key, the third and fourth write the
-sources entry for your Debian version (`bookworm` = 12, `trixie` = 13; the machine's architecture is picked by apt), and the
+sources entry for your system (`bookworm` = Debian 12, `trixie` = Debian 13, `jammy` = Ubuntu 22.04, `noble` = Ubuntu 24.04, from `VERSION_CODENAME`, so the same lines work on all four; the machine's architecture is picked by apt), and the
 last one installs. The install asks the same track cache question as above and starts the service.
 
 - **Updating:** `sudo apt update && sudo apt upgrade` installs a new version when there is one. As with the plain `.deb`, the
@@ -136,17 +139,16 @@ last one installs. The install asks the same track cache question as above and s
   and `sudo apt update`. The installed player stays; remove it as above if you want.
 
 Three things to know:
-1. **Upgrading Debian from 12 to 13:** the Debian 12 package works only with Debian 12's Python (3.11) and the Debian 13 one
-   only with Debian 13's (3.13). After the Debian upgrade the old package no longer fits, and `apt full-upgrade` would remove
-   it (your data in `/opt/cue-media-engine` stays). So change `bookworm` to `trixie` in
-   `/etc/apt/sources.list.d/cue-media-engine.sources` **before** upgrading Debian, and run
-   `sudo apt install cue-media-engine` again afterwards.
+1. **Upgrading Debian or Ubuntu to the next release:** the package brings its own Python, so the installed player keeps
+   working across a system upgrade. Afterwards change the suite in `/etc/apt/sources.list.d/cue-media-engine.sources` to the new
+   release's name (`bookworm`, `trixie`, `jammy` or `noble`); the upgrade tools of some systems disable third-party entries, which
+   you then switch back on. A release that is not one of these four has no suite here.
 2. **No automatic restart:** `apt upgrade` and `unattended-upgrades` install the new files but never restart the service, so
    the running player keeps the old code until `sudo systemctl restart cue-media-engine`.
 3. **Same files:** the repository, the plain downloads above and the GitHub Releases carry the same files. The plain downloads
    stay; use whichever suits the machine.
 
-**Building the package yourself** (needs Docker): `packaging/build-deb.sh --debian 12 --arch amd64` in a clone of the
+**Building the package yourself** (needs Docker): `packaging/build-deb.sh --arch amd64` in a clone of the
 repository writes the `.deb` to `dist/deb/`. See `packaging/README.md`.
 
 ## Folder layout

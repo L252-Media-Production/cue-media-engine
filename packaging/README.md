@@ -4,7 +4,7 @@ Builds `cue-media-engine_<version>_<amd64|arm64>.deb`, which installs Cue Media 
 The package carries its own Python, so ONE file per CPU installs on Debian 12 and 13 and Ubuntu 22.04 and 24.04 (since 2.9.3;
 2.9.2 and earlier were built per Debian release as `..._debian<12|13>_<arch>.deb` and depended on that release's `python3`).
 The CI workflow `.github/workflows/deb.yml` builds both (see [CI](#ci)).
-User guide: [Install from a .deb](../docs/wiki/Install-and-Run.md#install-from-a-deb-debian-12-and-13).
+User guide: [Install from a .deb](../docs/wiki/Install-and-Run.md#install-from-a-deb-debian-12-and-13-ubuntu-2204-and-2404).
 
 ## Build
 
@@ -62,12 +62,12 @@ running branch build; tag builds are never cancelled. Download a run's files wit
 
 When JC **publishes** the draft Release that a tag build made, `.github/workflows/publish-downloads.yml` copies its files to a
 Cloudflare R2 bucket served at `https://dl.cuemestage.com`, so a machine can `wget` them
-([user guide](../docs/wiki/Install-and-Run.md#install-from-a-deb-debian-12-and-13)). The manual publish is the gate: a draft never
+([user guide](../docs/wiki/Install-and-Run.md#install-from-a-deb-debian-12-and-13-ubuntu-2204-and-2404)). The manual publish is the gate: a draft never
 triggers it. GitHub stays the source of truth: the job downloads the Release's `.deb` files, `SHA256SUMS` and frozen requirements
 with `gh`, runs `sha256sum -c SHA256SUMS`, and `packaging/stage-download-tree.py` (standard library, no network) checks again
-(exactly one `.deb` for each of `debian12_amd64`, `debian12_arm64`, `debian13_amd64`, `debian13_arm64`) and stages the tree. The
+(exactly one `.deb` for each of `amd64` and `arm64`; the old four `debian12_`/`debian13_` names of 2.9.1 and 2.9.2 are still accepted, for the back-fill, but never mixed with the new ones) and stages the tree. The
 job then uploads that tree file by file with `aws s3 cp` (R2's S3 endpoint) and never deletes anything in the bucket. Last, it
-checks every public URL for HTTP 200, that `latest/latest.json` has the tag's version, and the SHA-256 of the `debian13_arm64`
+checks every public URL for HTTP 200, that `latest/latest.json` has the tag's version, and the SHA-256 of the `arm64`
 file.
 
 Layout, all under `cue-media-engine/`:
@@ -75,10 +75,10 @@ Layout, all under `cue-media-engine/`:
 | Path | When | Cache-Control |
 |---|---|---|
 | `releases/<version>/<original file names>`, `releases/<version>/SHA256SUMS` | every published Release (pre-releases too, e.g. `releases/2.9.2~rc1/`) | `public, max-age=31536000, immutable` |
-| `latest/cue-media-engine_debian<12\|13>_<arch>.deb` (no version in the name), `latest/SHA256SUMS` (with those names), `latest/latest.json` | only a Release that is not a pre-release; `latest.json` is uploaded last | `public, max-age=300` |
+| `latest/cue-media-engine_<arch>.deb` (no version in the name; a back-fill with the old names writes `cue-media-engine_debian<12\|13>_<arch>.deb`), `latest/SHA256SUMS` (with those names), `latest/latest.json` | only a Release that is not a pre-release; `latest.json` is uploaded last | `public, max-age=300` |
 
-`latest.json`: `{"version", "published", "release_url", "files": {"debian13_arm64": {"url", "sha256", "size"}, ...}}` with all
-four platforms. If `releases/<version>/` is already in the bucket the job fails, unless a manual run sets `overwrite: true`.
+`latest.json`: `{"version", "published", "release_url", "files": {"arm64": {"url", "sha256", "size"}, "amd64": ...}}` with both
+architectures (the old four keys `debian<12|13>_<arch>` for a back-fill). If `releases/<version>/` is already in the bucket the job fails, unless a manual run sets `overwrite: true`.
 
 | Started by | What it does |
 |---|---|
@@ -91,7 +91,10 @@ Configuration (repository Settings > Secrets and variables > Actions; the job st
   bucket); they are given only to the upload step, as environment variables;
 - variable `R2_BUCKET` (the bucket name) and, only if the domain differs, `DL_BASE_URL` (default `https://dl.cuemestage.com`).
 
-Stage a tree by hand (to look at it): `packaging/stage-download-tree.py --assets <Release files> --out <empty dir> --version 2.9.1
+The signed apt repository (`publish-apt.yml`, [APT.md](APT.md)) carries the same package in four suites: `bookworm`, `trixie`,
+`jammy` and `noble`.
+
+Stage a tree by hand (to look at it): `packaging/stage-download-tree.py --assets <Release files> --out <empty dir> --version 2.9.3
 --base-url https://dl.cuemestage.com --latest --release-url <url>`. Tested by `tests/test_download_tree.py`.
 
 ## What is in it

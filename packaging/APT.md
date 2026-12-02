@@ -48,12 +48,18 @@ apt/
   dists/bookworm/main/binary-amd64/Packages, Packages.gz                                            max-age=60
   dists/bookworm/main/binary-arm64/Packages, Packages.gz
   dists/trixie/...                                      Debian 13, the same files
+  dists/jammy/...                                       Ubuntu 22.04, the same files
+  dists/noble/...                                       Ubuntu 24.04, the same files
 ```
 
-The file name decides the suite: `..._debian12_<arch>.deb` goes to `bookworm`, `..._debian13_<arch>.deb` to `trixie`. Component
-`main`, architectures `amd64` and `arm64`. `Release`: Origin `L252 Media Production`, Label `Cue Media Engine`, Suite and Codename,
+The file name decides the suites. The one package per CPU, `cue-media-engine_<version>_<arch>.deb` (own Python, since 2.9.3), goes
+into **all four suites** `bookworm` (Debian 12), `trixie` (Debian 13), `jammy` (Ubuntu 22.04) and `noble` (Ubuntu 24.04): one file
+in `pool/`, four indexes that name it, so the version order is the same everywhere and 2.9.3 sorts above 2.9.2 (an installed
+2.9.2 upgrades with `apt upgrade`). The old `..._debian12_<arch>.deb` goes to `bookworm` only and `..._debian13_<arch>.deb` to
+`trixie` only (2.9.1 and 2.9.2, accepted for the back-fill; their stanzas stay in the indexes). The sources line stays
+`Suites: $VERSION_CODENAME`, so it works on Ubuntu unchanged. Component `main`, architectures `amd64` and `arm64`. `Release`: Origin `L252 Media Production`, Label `Cue Media Engine`, Suite and Codename,
 Date (UTC), Architectures, Components, and MD5Sum/SHA1/SHA256 of every index. `InRelease` is clear-signed and `Release.gpg` an
-armored detached signature, both SHA512 (proved against apt on Debian 12 and 13; see "Testing locally"). The `apt/` prefix lives
+armored detached signature, both SHA512 (proved against apt on Debian 12 and 13 and Ubuntu 22.04 and 24.04; see "Testing locally"). The `apt/` prefix lives
 next to `cue-media-engine/` (the plain downloads) and never touches it.
 
 ## Configuration
@@ -170,13 +176,15 @@ new public key and rotate at once. If the primary key is compromised or lost: im
 
 ## Honest limits
 
-- **Debian 12 to 13.** The Debian 12 package depends on Python 3.11 only and the Debian 13 one on Python 3.13 only. After a
-  release upgrade the old package no longer fits and `apt full-upgrade` would remove it (the data in `/opt/cue-media-engine`
-  stays). Switch the sources entry to `trixie` **before** upgrading Debian, then install the package again afterwards.
+- **System upgrades.** The package carries its own Python, so it no longer breaks when Debian 12 becomes 13 (or Ubuntu 22.04
+  becomes 24.04). Change the suite in the sources entry to the new release's codename afterwards; some upgrade tools disable
+  third-party entries, which you then switch back on.
 - **No restart.** `apt upgrade` and `unattended-upgrades` install the new files but never restart the service (as the package
   always does), so the running player keeps the old code until `sudo systemctl restart cue-media-engine`.
 - **Same files.** The repository and the plain downloads carry the same files; the plain downloads stay.
-- Not covered: Debian 11, Ubuntu, armhf, source packages, delta indexes (`pdiff`), `by-hash`.
+- **Ubuntu.** Only 22.04 (`jammy`) and 24.04 (`noble`) have a suite. Other Ubuntu releases (and their interim releases) and
+  Debian 11 have none and are not tested.
+- Not covered: armhf, source packages, delta indexes (`pdiff`), `by-hash`.
 
 ## Testing locally
 
