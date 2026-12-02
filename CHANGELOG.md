@@ -5,7 +5,7 @@ Newest first. The player (`player.py` + `static/`) and the Companion module shar
 ## 2.9.3 (in progress)
 
 - Packaging: the publish workflows no longer fail on the repository's own `assets/` folder
-- Packaging: one `.deb` per CPU architecture with its own Python; installs on Debian 12 and 13 and Ubuntu 22.04 and 24.04
+- Packaging: one `.deb` per CPU architecture with its own Python; installs on Debian 12 and 13 and Ubuntu 22.04 and 24.04; published to downloads and apt, apt suites for Ubuntu `jammy` and `noble`
 
 ## 2.9.2 (2026-11-30, release candidate v2.9.2-rc1)
 
