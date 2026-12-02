@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.9.3
+- Version aligned with player 2.9.3; nothing else changed.
+
 ## 2.9.2
 - Version aligned with player 2.9.2; nothing else changed.
 
