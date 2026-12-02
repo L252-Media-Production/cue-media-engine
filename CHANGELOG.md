@@ -2,10 +2,13 @@
 
 Newest first. The player (`player.py` + `static/`) and the Companion module share the major.minor version; the module warns when they differ.
 
-## 2.9.3 (in progress)
+## 2.9.3 (2026-12-02, release candidate v2.9.3-rc1)
+
+Packaging and publishing only: no audio change (the audio spec is unchanged). APP_VERSION is 2.9.3; the Companion module is 2.9.3 too, version aligned, nothing else changed.
 
 - Packaging: the publish workflows no longer fail on the repository's own `assets/` folder
 - Packaging: one `.deb` per CPU architecture with its own Python; installs on Debian 12 and 13 and Ubuntu 22.04 and 24.04; published to downloads and apt, apt suites for Ubuntu `jammy` and `noble`
+- Packaging: publish names: the files are `cue-media-engine_<version>_<arch>.deb` (`amd64`, `arm64`), and `latest/` on downloads has `cue-media-engine_<arch>.deb`; the publish workflows still accept the old per-Debian names of 2.9.1 and 2.9.2 for a back-fill
 
 ## 2.9.2 (2026-11-30, release candidate v2.9.2-rc1)
 
