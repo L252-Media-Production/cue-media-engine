@@ -9,6 +9,8 @@
 # the key files. It never deletes anything in the bucket and never overwrites a different pool file.
 # Configuration: secrets R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY; variable R2_BUCKET (as publish-downloads.yml);
 # environment secrets APT_GPG_PRIVATE_KEY (the signing subkey only) and APT_GPG_PASSPHRASE; packaging/apt-public-key.asc.
+# Suites: the one package per CPU (cue-media-engine_<version>_<arch>.deb) goes into bookworm, trixie, jammy and noble; the old
+# debian12_/debian13_ names (2.9.1, 2.9.2) are accepted for the back-fill and go into bookworm / trixie only.
 # Action SHA as in deb.yml.
 name: Publish apt repository
 
@@ -106,7 +108,15 @@ jobs:
           cd release-files
           ls -l
           sha256sum -c --ignore-missing SHA256SUMS
-          for p in debian12_amd64 debian12_arm64 debian13_amd64 debian13_arm64; do
+          # One package per CPU (amd64, arm64; 2.9.3 and later) or, for the back-fill of 2.9.1 and 2.9.2, the four old
+          # debian12/debian13 names; never a mix.
+          if ls cue-media-engine_*_debian*_*.deb >/dev/null 2>&1; then
+            platforms="debian12_amd64 debian12_arm64 debian13_amd64 debian13_arm64"
+          else
+            platforms="amd64 arm64"
+          fi
+          echo "expecting: $platforms"
+          for p in $platforms; do
             f="cue-media-engine_${DEB_VERSION}_${p}.deb"
             [ -f "$f" ] || { echo "::error::the Release has no $f"; exit 1; }
             grep -Eq "^[0-9a-f]{64}  $f\$" SHA256SUMS || { echo "::error::$f is not listed in SHA256SUMS"; exit 1; }
@@ -127,7 +137,7 @@ jobs:
               *) echo "::error::$APT_URL/$1 answered HTTP $code"; exit 1 ;;
             esac
           }
-          for s in bookworm trixie; do
+          for s in bookworm trixie jammy noble; do
             had=0
             for a in amd64 arm64; do
               fetch "dists/$s/main/binary-$a/Packages" && had=1
@@ -214,7 +224,7 @@ jobs:
           for f in $(cd_repo_files dists -name Packages); do put "$f" "public, max-age=60" "text/plain; charset=utf-8"; done
           for f in $(cd_repo_files dists -name Packages.gz); do put "$f" "public, max-age=60" application/gzip; done
           # (3) the signed files last, so a client never sees a Release whose indexes are not there yet
-          for s in $(ls repo/dists); do
+          for s in $(cd repo/dists && for d in *; do [ -f "$d/Release" ] && echo "$d"; done); do   # not a suite that only had a 404
             put "dists/$s/Release" "public, max-age=60" "text/plain; charset=utf-8"
             put "dists/$s/Release.gpg" "public, max-age=60" application/pgp-signature
             put "dists/$s/InRelease" "public, max-age=60" "text/plain; charset=utf-8"
@@ -232,7 +242,7 @@ jobs:
             curl -fsSL -H 'Cache-Control: no-cache' -o "verify/$1" "$APT_URL/$1?v=$GITHUB_RUN_ID-$RANDOM" \
               || { echo "::error::cannot download $APT_URL/$1. $hint"; exit 1; }
           }
-          for s in $(ls repo/dists); do
+          for s in $(cd repo/dists && for d in *; do [ -f "$d/Release" ] && echo "$d"; done); do
             for f in InRelease Release Release.gpg; do get "dists/$s/$f"; done
             for f in $(cd repo && find "dists/$s" -name 'Packages*' -type f | sort); do get "$f"; done
           done
@@ -247,7 +257,11 @@ jobs:
             [ "$a" = "$b" ] || { echo "::error::$url has SHA-256 $a, expected $b"; exit 1; }
             echo "200 $url (SHA-256 matches)"
           done
-          for img in debian:12 debian:13; do
+          for img in debian:12 debian:13 ubuntu:22.04 ubuntu:24.04; do
+            case "$img" in debian:12) cn=bookworm ;; debian:13) cn=trixie ;; ubuntu:22.04) cn=jammy ;; ubuntu:24.04) cn=noble ;; esac
+            if [ ! -f "repo/dists/$cn/Release" ]; then
+              echo "skip $img: this run has no suite $cn (a back-fill with the old debian12/debian13 names)"; continue
+            fi
             echo "apt-get update in $img"
             # ca-certificates first (from the image's own sources): the repository is https
             out=$(docker run --rm -v "$PWD/repo/cue-media-engine.gpg:/etc/apt/keyrings/cue-media-engine.gpg:ro" -e APT_URL "$img" sh -ec '

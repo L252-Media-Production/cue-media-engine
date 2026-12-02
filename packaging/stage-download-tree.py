@@ -6,8 +6,10 @@ library only; runs on Python 3.11. No network.
     packaging/stage-download-tree.py --assets DIR --out DIR --version X --base-url URL [--latest]
                                      [--release-url URL] [--published ISO-UTC]
 
-  --assets       the Release files: the four cue-media-engine_<version>_debian<12|13>_<amd64|arm64>.deb, SHA256SUMS and
-                 (optional) the <name>.requirements.frozen.txt files
+  --assets       the Release files: the two cue-media-engine_<version>_<amd64|arm64>.deb (one package per CPU, own Python),
+                 SHA256SUMS and (optional) the <name>.requirements.frozen.txt files. The old four-package names
+                 cue-media-engine_<version>_debian<12|13>_<amd64|arm64>.deb (2.9.1, 2.9.2) are still accepted, for the
+                 back-fill; a Release is all new names or all old names, never mixed
   --out          an empty or missing folder; gets cue-media-engine/... and cache-control.json
   --version      the package version, as in the .deb file names (2.9.1, 2.9.2~rc1); every .deb must carry it
   --base-url     the public URL of the bucket (https://dl.cuemestage.com); used for the URLs in latest.json
@@ -17,11 +19,12 @@ library only; runs on Python 3.11. No network.
 
 What it checks (any failure exits 1 with a message and stages nothing usable):
   * every file named in SHA256SUMS exists in --assets and has that SHA-256; every .deb in --assets is named in SHA256SUMS;
-  * exactly one .deb for each of debian12_amd64, debian12_arm64, debian13_amd64, debian13_arm64, each with --version.
+  * exactly one .deb for each of amd64, arm64 (new names) or for each of debian12_amd64, debian12_arm64, debian13_amd64,
+    debian13_arm64 (old names), each with --version; new and old names in one Release are refused.
 
 The tree (under the prefix cue-media-engine/):
   releases/<version>/<original file names>, releases/<version>/SHA256SUMS      Cache-Control: public, max-age=31536000, immutable
-  latest/cue-media-engine_debian<12|13>_<arch>.deb (no version in the name),
+  latest/cue-media-engine_<arch>.deb (no version in the name; old names: cue-media-engine_debian<12|13>_<arch>.deb),
   latest/SHA256SUMS (with those names), latest/latest.json                       Cache-Control: public, max-age=300
 cache-control.json maps each staged path (relative to --out, = the bucket key) to {"cache_control", "content_type"}, in upload
 order: releases/ first, then latest/, and latest/latest.json last (nobody sees a version whose files are not there yet).
@@ -30,8 +33,9 @@ import argparse, datetime, hashlib, json, re, shutil, sys
 from pathlib import Path
 
 PREFIX = "cue-media-engine"
-PLATFORMS = ("debian12_amd64", "debian12_arm64", "debian13_amd64", "debian13_arm64")
-DEB_RE = re.compile(r"^cue-media-engine_(?P<version>[^_/]+)_(?P<platform>debian\d+_[a-z0-9]+)\.deb$")
+PLATFORMS = ("amd64", "arm64")
+OLD_PLATFORMS = ("debian12_amd64", "debian12_arm64", "debian13_amd64", "debian13_arm64")   # 2.9.1 and 2.9.2, back-fill only
+DEB_RE = re.compile(r"^cue-media-engine_(?P<version>[^_/]+)_(?P<platform>(debian\d+_)?[a-z0-9]+)\.deb$")
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(~rc[0-9]+)?$")
 FINAL_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 CC_IMMUTABLE = "public, max-age=31536000, immutable"
@@ -81,7 +85,8 @@ def read_sums(path):
 
 
 def check_assets(assets, version):
-    """Verify checksums and the four-package rule. Returns (sums, {platform: deb file name})."""
+    """Verify checksums and the package rule. Returns (sums, {platform: deb file name}); the platforms are the new
+    (amd64, arm64) or the old (debian12_amd64 ...) keys, never both."""
     sums_file = assets / "SHA256SUMS"
     if not sums_file.is_file():
         raise StageError(f"{sums_file} not found")
@@ -102,11 +107,15 @@ def check_assets(assets, version):
     for d in debs:
         m = DEB_RE.match(d)
         if not m:
-            raise StageError(f"{d}: not cue-media-engine_<version>_debian<12|13>_<amd64|arm64>.deb")
-        if m.group("platform") not in PLATFORMS:
+            raise StageError(f"{d}: not cue-media-engine_<version>_<amd64|arm64>.deb")
+        if m.group("platform") not in PLATFORMS + OLD_PLATFORMS:
             raise StageError(f"{d}: unknown platform {m.group('platform')} (expected one of {', '.join(PLATFORMS)})")
         by_platform.setdefault(m.group("platform"), []).append(d)
-    missing = [p for p in PLATFORMS if p not in by_platform]
+    old = [p for p in by_platform if p in OLD_PLATFORMS]
+    if old and len(old) != len(by_platform):
+        raise StageError("new (<amd64|arm64>) and old (debian<12|13>_<arch>) .deb names in one Release: " + ", ".join(debs))
+    want = OLD_PLATFORMS if old else PLATFORMS
+    missing = [p for p in want if p not in by_platform]
     dupes = {p: v for p, v in by_platform.items() if len(v) > 1}
     if missing or dupes:
         msg = []
@@ -114,12 +123,12 @@ def check_assets(assets, version):
             msg.append("missing platform(s): " + ", ".join(missing))
         for p, v in sorted(dupes.items()):
             msg.append(f"more than one .deb for {p}: " + ", ".join(v))
-        raise StageError("need exactly one .deb for each of " + ", ".join(PLATFORMS) + ":\n  " + "\n  ".join(msg))
+        raise StageError("need exactly one .deb for each of " + ", ".join(want) + ":\n  " + "\n  ".join(msg))
     for d in debs:
         v = DEB_RE.match(d).group("version")
         if v != version:
             raise StageError(f"{d}: version {v}, expected {version}")
-    return sums, {p: v[0] for p, v in by_platform.items()}
+    return sums, {p: by_platform[p][0] for p in want}
 
 
 def stage(assets, out, version, base_url, latest=False, release_url=None, published=None):
@@ -153,7 +162,7 @@ def stage(assets, out, version, base_url, latest=False, release_url=None, publis
         lat = f"{PREFIX}/latest"
         (out / lat).mkdir(parents=True, exist_ok=True)
         files, lines = {}, []
-        for p in PLATFORMS:
+        for p in debs:                           # the keys of this Release: amd64/arm64, or the old debianNN_ ones
             fixed = f"cue-media-engine_{p}.deb"
             shutil.copyfile(assets / debs[p], out / lat / fixed)
             plan[f"{lat}/{fixed}"] = {"cache_control": CC_LATEST, "content_type": content_type(fixed)}

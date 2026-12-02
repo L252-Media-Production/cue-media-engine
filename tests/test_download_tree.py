@@ -3,11 +3,12 @@
 
     python tests/test_download_tree.py          # exit 0 = all pass (the YAML checks skip, with the reason, without PyYAML)
 
-  * packaging/stage-download-tree.py is RUN on four fake .deb files, their frozen requirements and a matching SHA256SUMS in a temp
+  * packaging/stage-download-tree.py is RUN on two fake .deb files (amd64, arm64; and, for the back-fill, the four old
+    debian12/debian13 names), their frozen requirements and a matching SHA256SUMS in a temp
     folder: the staged tree is exactly releases/<version>/ (+ latest/ for a final release, none for a pre-release); latest/ names
-    carry no version; latest.json has the four platforms with the right sha256, size and url (from --base-url) and the version;
+    carry no version; latest.json has the platforms with the right sha256, size and url (from --base-url) and the version;
     cache-control.json marks releases/ immutable and latest/ 300 seconds, in upload order with latest.json last.
-  * a wrong checksum, a missing platform, a duplicate platform, a .deb of another version and --latest on an rc version each exit
+  * a wrong checksum, a missing platform, a duplicate platform, new and old names mixed, a .deb of another version and --latest on an rc version each exit
     non-zero with a readable message.
   * .github/workflows/publish-downloads.yml: parses, triggers only on release: published and workflow_dispatch, contents: read
     (needs PyYAML); never `set -x`, never echoes a secret's name, references only the six configuration names, every `uses:`
@@ -19,7 +20,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "packaging" / "stage-download-tree.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "publish-downloads.yml"
-PLATFORMS = ("debian12_amd64", "debian12_arm64", "debian13_amd64", "debian13_arm64")
+PLATFORMS = ("amd64", "arm64")
+OLD_PLATFORMS = ("debian12_amd64", "debian12_arm64", "debian13_amd64", "debian13_arm64")   # 2.9.1 / 2.9.2 back-fill
 BASE = "https://dl.example.test/"
 CONFIG_NAMES = {"R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET", "DL_BASE_URL"}
 SECRET_NAMES = ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
@@ -99,7 +101,7 @@ class StageTree(unittest.TestCase):
         self.staged_ok(version="2.9.2~rc1", latest=False, release_url=None)
         files = tree(self.out)
         self.assertFalse([f for f in files if "/latest/" in f], files)
-        self.assertEqual(len([f for f in files if f.startswith("cue-media-engine/releases/2.9.2~rc1/")]), 9)
+        self.assertEqual(len([f for f in files if f.startswith("cue-media-engine/releases/2.9.2~rc1/")]), 5)
         plan = json.loads((self.out / "cache-control.json").read_text())
         self.assertFalse([k for k in plan if "/latest/" in k])
 
@@ -147,17 +149,21 @@ class StageTree(unittest.TestCase):
         self.assertTrue(all("/releases/" in k for k in keys[:first_latest]), "releases/ before latest/")
 
     def test_wrong_checksum(self):
-        (self.assets / "cue-media-engine_2.9.1_debian13_arm64.deb").write_bytes(b"tampered")
+        (self.assets / "cue-media-engine_2.9.1_arm64.deb").write_bytes(b"tampered")
         msg = self.fails()
-        self.assertIn("cue-media-engine_2.9.1_debian13_arm64.deb", msg)
+        self.assertIn("cue-media-engine_2.9.1_arm64.deb", msg)
         self.assertIn("checksum", msg)
 
     def test_deb_not_in_sums(self):
-        (self.assets / "cue-media-engine_2.9.1_debian13_riscv64.deb").write_bytes(b"x")
+        (self.assets / "cue-media-engine_2.9.1_riscv64.deb").write_bytes(b"x")
         self.assertIn("not named in SHA256SUMS", self.fails())
 
     def test_missing_platform(self):
-        a = make_assets(self.t / "three", platforms=PLATFORMS[:3])
+        a = make_assets(self.t / "one", platforms=PLATFORMS[:1])
+        msg = self.fails(assets=a)
+        self.assertIn("missing platform", msg)
+        self.assertIn("arm64", msg)
+        a = make_assets(self.t / "three", platforms=OLD_PLATFORMS[:3])
         msg = self.fails(assets=a)
         self.assertIn("missing platform", msg)
         self.assertIn("debian13_arm64", msg)
@@ -165,13 +171,32 @@ class StageTree(unittest.TestCase):
     def test_duplicate_platform(self):
         a = make_assets(self.t / "dup")
         make_assets(self.t / "other", version="2.9.0")
-        for f in (self.t / "other").glob("*debian12_amd64.deb"):
+        for f in (self.t / "other").glob("*_amd64.deb"):
             f.rename(a / f.name)
         (a / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n"
                                               for f in sorted(a.iterdir()) if f.name != "SHA256SUMS"))
         msg = self.fails(assets=a)
-        self.assertIn("more than one .deb for debian12_amd64", msg)
-        self.assertIn("cue-media-engine_2.9.0_debian12_amd64.deb", msg)
+        self.assertIn("more than one .deb for amd64", msg)
+        self.assertIn("cue-media-engine_2.9.0_amd64.deb", msg)
+
+    def test_mixed_names_refused(self):
+        a = make_assets(self.t / "mixed", platforms=PLATFORMS + OLD_PLATFORMS[:1])
+        msg = self.fails(assets=a)
+        self.assertIn("one Release", msg)
+
+    def test_old_names_back_fill(self):
+        """2.9.1 / 2.9.2 were published with the debianNN_ names: they stage as before, keys and latest/ names included."""
+        a = make_assets(self.t / "old", version="2.9.2", platforms=OLD_PLATFORMS)
+        r = run_stage(a, self.out, version="2.9.2", release_url="https://github.com/o/r/releases/tag/v2.9.2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lat = self.out / "cue-media-engine" / "latest"
+        doc = json.loads((lat / "latest.json").read_text())
+        self.assertEqual(set(doc["files"]), set(OLD_PLATFORMS))
+        self.assertEqual(doc["files"]["debian13_arm64"]["url"],
+                         "https://dl.example.test/cue-media-engine/latest/cue-media-engine_debian13_arm64.deb")
+        self.assertEqual({f.name for f in lat.glob("*.deb")}, {f"cue-media-engine_{p}.deb" for p in OLD_PLATFORMS})
+        rel = self.out / "cue-media-engine" / "releases" / "2.9.2"
+        self.assertEqual(len(list(rel.glob("*.deb"))), 4)
 
     def test_other_version(self):
         self.assertIn("expected 2.9.2", self.fails(version="2.9.2"))

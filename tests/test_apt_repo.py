@@ -4,7 +4,7 @@
     python tests/test_apt_repo.py          # exit 0 = all pass; a class whose tool is missing is SKIPPED with the reason
 
   * packaging/apt-repo.py as a library: stanzas from canned control text (fields kept, Filename/Size/MD5sum/SHA1/SHA256 added
-    last), the suite mapping (debian12 = bookworm, debian13 = trixie, anything else an error), merging (same Package+Version
+    last), the suite mapping (a new name <pkg>_<ver>_<arch>.deb = all four suites bookworm, trixie, jammy, noble; the old debian12 = bookworm, debian13 = trixie; anything else an error), merging (same Package+Version
     replaced, a new version added, old versions kept, sorted by Debian version order), Packages.gz deterministic.
   * Release (no tool needed): every hash and size matches the files, Date and the field names, Architectures exactly the
     architectures that have a Packages file.
@@ -87,14 +87,22 @@ class Stanzas(unittest.TestCase):
                 apt.stanza_from_control(bad, "pool/f.deb", 1, "a", "b", "c")
 
     def test_suite_mapping(self):
-        self.assertEqual(apt.suite_for("cue-media-engine_2.9.2_debian12_amd64.deb"), ("bookworm", "amd64"))
-        self.assertEqual(apt.suite_for("cue-media-engine_2.9.2_debian13_arm64.deb"), ("trixie", "arm64"))
-        self.assertEqual(apt.suite_for("/some/dir/cue-media-engine_2.9.2~rc1_debian12_arm64.deb"), ("bookworm", "arm64"))
+        four = ["bookworm", "trixie", "jammy", "noble"]
+        self.assertEqual(apt.suite_for("cue-media-engine_2.9.3_amd64.deb"), (four, "amd64"))
+        self.assertEqual(apt.suite_for("/some/dir/cue-media-engine_2.9.3~rc1_arm64.deb"), (four, "arm64"))
+        # the old names (2.9.1, 2.9.2 back-fill) keep their one suite
+        self.assertEqual(apt.suite_for("cue-media-engine_2.9.2_debian12_amd64.deb"), (["bookworm"], "amd64"))
+        self.assertEqual(apt.suite_for("cue-media-engine_2.9.2_debian13_arm64.deb"), (["trixie"], "arm64"))
+        self.assertEqual(apt.suite_for("/some/dir/cue-media-engine_2.9.2~rc1_debian12_arm64.deb"), (["bookworm"], "arm64"))
         for bad in ("cue-media-engine_2.9.2_debian11_amd64.deb", "cue-media-engine_2.9.2_debian14_amd64.deb",
                     "cue-media-engine_2.9.2_ubuntu24_amd64.deb", "cue-media-engine_2.9.2_debian12_armhf.deb",
-                    "cue-media-engine_2.9.2_amd64.deb", "cue-media-engine_2.9.2_debian12_amd64.tar.gz"):
+                    "cue-media-engine_2.9.2_armhf.deb", "cue-media-engine_2.9.2_amd64.tar.gz"):
             with self.assertRaises(apt.RepoError, msg=bad):
                 apt.suite_for(bad)
+
+    def test_version_order_new_above_old(self):
+        self.assertGreater(apt.version_compare("2.9.3", "2.9.2"), 0)
+        self.assertGreater(apt.version_compare("2.9.3", "2.9.3~rc1"), 0)
 
     def test_merge_replace_add_keep(self):
         old = [stanza("2.9.0"), stanza("2.9.1", extra="X-Old: yes\n")]
@@ -211,7 +219,7 @@ def build_deb(folder, version, arch="amd64", rel="12", payload=b"", name=None, c
     (stage / "DEBIAN/control").write_text(CONTROL.replace("2.9.2", version).replace("amd64", control_arch or arch))
     (stage / "opt").mkdir()
     (stage / "opt/payload").write_bytes(payload)
-    out = folder / (name or f"cue-media-engine_{version}_debian{rel}_{arch}.deb")
+    out = folder / (name or (f"cue-media-engine_{version}_{arch}.deb" if rel is None else f"cue-media-engine_{version}_debian{rel}_{arch}.deb"))
     subprocess.run(["dpkg-deb", "--root-owner-group", "-Zgzip", "--build", str(stage), str(out)], check=True, capture_output=True,
                    env={**os.environ, "SOURCE_DATE_EPOCH": "1796040000"})
     shutil.rmtree(stage)
@@ -256,6 +264,39 @@ class RealDebs(unittest.TestCase):
             self.assertEqual(gzip.decompress(pk.with_name("Packages.gz").read_bytes()), pk.read_bytes())
         self.assertFalse(apt.index_path(self.repo, "bookworm", "arm64").exists())
 
+    def test_new_name_goes_into_all_four_suites(self):
+        """One package per CPU: one pool file, a stanza in each of bookworm, trixie, jammy, noble; an arch only where it exists."""
+        d = build_deb(self.debs, "2.9.3", "amd64", None, b"a")
+        d2 = build_deb(self.debs, "2.9.3", "arm64", None, b"bb")
+        r = self.add(d, d2, version="2.9.3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pool = list((self.repo / "pool").rglob("*.deb"))
+        self.assertEqual(sorted(p.name for p in pool), [d.name, d2.name], "one copy of each file, not one per suite")
+        for suite in ("bookworm", "trixie", "jammy", "noble"):
+            for deb, arch in ((d, "amd64"), (d2, "arm64")):
+                st = apt.parse_packages(apt.index_path(self.repo, suite, arch).read_text())
+                self.assertEqual(len(st), 1, (suite, arch))
+                self.assertEqual(apt.field(st[0], "Filename"), f"pool/main/c/cue-media-engine/{deb.name}")
+        self.assertEqual(run("release", "--repo", self.repo, "--date", 1).returncode, 0)
+        for suite, label in (("bookworm", "Debian 12"), ("trixie", "Debian 13"), ("jammy", "Ubuntu 22.04"), ("noble", "Ubuntu 24.04")):
+            fields, _ = apt.parse_release((self.repo / "dists" / suite / "Release").read_text())
+            self.assertEqual((fields["Suite"], fields["Codename"], fields["Architectures"]), (suite, suite, "amd64 arm64"))
+            self.assertEqual(fields["Description"], f"Cue Media Engine for {label}")
+
+    def test_new_package_sorts_above_old_in_bookworm_and_trixie(self):
+        """The back-filled 2.9.2 (old names) stays; 2.9.3 (new name) is the newest in bookworm and trixie, jammy/noble get only 2.9.3."""
+        old12 = build_deb(self.debs, "2.9.2", "amd64", "12", b"o12")
+        old13 = build_deb(self.debs, "2.9.2", "amd64", "13", b"o13")
+        self.assertEqual(self.add(old12, old13).returncode, 0)
+        self.assertEqual(self.add(build_deb(self.debs, "2.9.3", "amd64", None, b"n")).returncode, 0)
+        got = {}
+        for suite in ("bookworm", "trixie", "jammy", "noble"):
+            st = apt.parse_packages(apt.index_path(self.repo, suite, "amd64").read_text())
+            got[suite] = [apt.field(x, "Version") for x in st]
+        self.assertEqual(got, {"bookworm": ["2.9.2", "2.9.3"], "trixie": ["2.9.2", "2.9.3"], "jammy": ["2.9.3"], "noble": ["2.9.3"]})
+        st = apt.parse_packages(apt.index_path(self.repo, "bookworm", "amd64").read_text())
+        self.assertTrue(apt.field(st[0], "Filename").endswith("_debian12_amd64.deb"))
+
     def test_idempotent(self):
         d = build_deb(self.debs, "2.9.2")
         self.assertEqual(self.add(d).returncode, 0)
@@ -292,6 +333,8 @@ class RealDebs(unittest.TestCase):
         self.assertIn("the package says 2.9.3", r.stderr)
         r = self.add(build_deb(self.debs, "2.9.2", rel="11"))
         self.assertIn("debian11", r.stderr)
+        r = self.add(build_deb(self.debs, "2.9.2", rel=None, control_arch="arm64"))
+        self.assertIn("Architecture arm64", r.stderr)
         self.assertFalse(self.repo.exists() and any(self.repo.rglob("Packages")), "nothing indexed after a refusal")
 
     @unittest.skipUnless(shutil.which("dpkg"), "dpkg is not installed")
@@ -530,6 +573,14 @@ class WorkflowText(unittest.TestCase):
         self.assertGreaterEqual(kinds.count("index"), 2)
         self.assertIn("immutable", step_run("Upload to R2"))
         self.assertIn("never overwritten", step_run("Upload to R2"))
+
+    def test_four_suites_and_four_images(self):
+        t = workflow_text()
+        self.assertIn("for s in bookworm trixie jammy noble; do", step_run("Fetch the published indexes"))
+        self.assertIn("for img in debian:12 debian:13 ubuntu:22.04 ubuntu:24.04; do", step_run("Verify what was published"))
+        self.assertIn('platforms="amd64 arm64"', step_run("Download and check the release files"))
+        self.assertIn("debian12_amd64 debian12_arm64 debian13_amd64 debian13_arm64", step_run("Download and check the release files"))
+        self.assertNotIn("ls repo/dists", t, "a suite that only had a 404 has no Release to upload")
 
     def test_signing_home_is_temporary(self):
         sign = step_run("Sign the Release files")

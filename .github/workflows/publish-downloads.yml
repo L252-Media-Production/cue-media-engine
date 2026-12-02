@@ -178,8 +178,8 @@ jobs:
               || { echo "::error::cannot download $json. $hint"; exit 1; }
             got=$(jq -r .version latest.json)
             [ "$got" = "${TAG#v}" ] || { echo "::error::$json has version $got, expected ${TAG#v}"; exit 1; }
-            url=$(jq -r .files.debian13_arm64.url latest.json)
-            want=$(jq -r .files.debian13_arm64.sha256 latest.json)
+            url=$(jq -r '(.files.arm64 // .files.debian13_arm64).url' latest.json)
+            want=$(jq -r '(.files.arm64 // .files.debian13_arm64).sha256' latest.json)
             curl -fsSL -H 'Cache-Control: no-cache' -o check.deb "$url?v=$GITHUB_RUN_ID" \
               || { echo "::error::cannot download $url. $hint"; exit 1; }
             have=$(sha256sum check.deb | cut -d' ' -f1)

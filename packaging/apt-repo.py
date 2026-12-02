@@ -9,8 +9,10 @@ folder (REPO below), which holds the part of the repository tree the job will up
     packaging/apt-repo.py key     --repo REPO --public-key ASC
     packaging/apt-repo.py check   --repo REPO [--public-key ASC] [--allow-missing-gz]
 
-add      Merge .deb files into the tree. The file name decides the suite (..._debian12_<arch>.deb -> bookworm,
-         ..._debian13_<arch>.deb -> trixie, anything else is an error); the architecture must match the package's own
+add      Merge .deb files into the tree. The file name decides the suites: <name>_<version>_<arch>.deb (one package per CPU,
+         own Python) goes into ALL four suites bookworm, trixie, jammy, noble (one pool file, four indexes); the old
+         ..._debian12_<arch>.deb -> bookworm and ..._debian13_<arch>.deb -> trixie (2.9.1, 2.9.2, back-fill) go into their one
+         suite; anything else is an error. The architecture must match the package's own
          Architecture field. Each file is copied to pool/main/c/cue-media-engine/<file name> (an existing different file there is
          an error, an identical one is skipped) and its stanza (the control fields from `dpkg-deb -f`, then Filename, Size,
          MD5sum, SHA1, SHA256) goes into dists/<suite>/main/binary-<arch>/Packages: a stanza with the same Package and Version is
@@ -42,10 +44,11 @@ from pathlib import Path
 ORIGIN = "L252 Media Production"
 LABEL = "Cue Media Engine"
 COMPONENT = "main"
-SUITES = {"12": "bookworm", "13": "trixie"}
-SUITE_RELEASE = {v: k for k, v in SUITES.items()}
+SUITES = {"12": "bookworm", "13": "trixie"}            # old names (debian12_/debian13_): one suite each
+ALL_SUITES = ("bookworm", "trixie", "jammy", "noble")   # new names: the one package is in all of them
+SUITE_LABEL = {"bookworm": "Debian 12", "trixie": "Debian 13", "jammy": "Ubuntu 22.04", "noble": "Ubuntu 24.04"}
 ARCHES = ("amd64", "arm64")
-DEB_RE = re.compile(r"^(?P<name>[a-z0-9][a-z0-9.+-]*)_(?P<version>[^_/]+)_debian(?P<rel>\d+)_(?P<arch>[a-z0-9]+)\.deb$")
+DEB_RE = re.compile(r"^(?P<name>[a-z0-9][a-z0-9.+-]*)_(?P<version>[^_/]+)_(?:debian(?P<rel>\d+)_)?(?P<arch>[a-z0-9]+)\.deb$")
 ADDED_FIELDS = ("Filename", "Size", "MD5sum", "SHA1", "SHA256")
 HASHES = (("MD5Sum", "md5"), ("SHA1", "sha1"), ("SHA256", "sha256"))
 PUBLIC_KEY_NAME = "cue-media-engine"
@@ -123,15 +126,18 @@ class _VersionKey:
 # ---------------------------------------------------------------- stanzas and Packages
 
 def suite_for(filename):
-    """(suite, arch) from a release file name: ..._debian12_amd64.deb -> ('bookworm', 'amd64')."""
+    """([suites], arch) from a release file name: <pkg>_<ver>_amd64.deb -> (all four suites, 'amd64');
+    ..._debian12_amd64.deb -> (['bookworm'], 'amd64')."""
     m = DEB_RE.match(Path(filename).name)
     if not m:
-        raise RepoError(f"{filename}: not a <package>_<version>_debian<N>_<arch>.deb file name")
-    if m["rel"] not in SUITES:
-        raise RepoError(f"{filename}: debian{m['rel']} has no suite here (only debian12 = bookworm, debian13 = trixie)")
+        raise RepoError(f"{filename}: not a <package>_<version>_<arch>.deb (or old ..._debian<N>_<arch>.deb) file name")
     if m["arch"] not in ARCHES:
         raise RepoError(f"{filename}: architecture {m['arch']} is not one of {', '.join(ARCHES)}")
-    return SUITES[m["rel"]], m["arch"]
+    if m["rel"] is None:
+        return list(ALL_SUITES), m["arch"]
+    if m["rel"] not in SUITES:
+        raise RepoError(f"{filename}: debian{m['rel']} has no suite here (only debian12 = bookworm, debian13 = trixie)")
+    return [SUITES[m["rel"]]], m["arch"]
 
 
 def field(stanza, name):
@@ -222,7 +228,7 @@ def cmd_add(args):
         deb = Path(deb)
         if not deb.is_file():
             raise RepoError(f"{deb}: no such file")
-        suite, arch = suite_for(deb.name)
+        suites, arch = suite_for(deb.name)
         control = deb_control(deb)
         pkg, ver, carch = field(control, "Package"), field(control, "Version"), field(control, "Architecture")
         if carch != arch:
@@ -244,7 +250,9 @@ def cmd_add(args):
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(deb, dest)
             print(f"pool: {rel}")
-        groups.setdefault((suite, arch), []).append(stanza_from_control(control, rel, size, h["md5"], h["sha1"], h["sha256"]))
+        st = stanza_from_control(control, rel, size, h["md5"], h["sha1"], h["sha256"])
+        for suite in suites:
+            groups.setdefault((suite, arch), []).append(st)
     for (suite, arch), stanzas in sorted(groups.items()):
         p = index_path(repo, suite, arch)
         old = parse_packages(p.read_text(encoding="utf-8")) if p.exists() else []
@@ -282,7 +290,7 @@ def release_text(repo, suite, epoch=None):
     info = {f: file_hashes(base / f) for f in files}
     out = [f"Origin: {ORIGIN}", f"Label: {LABEL}", f"Suite: {suite}", f"Codename: {suite}", f"Date: {release_date(epoch)}",
            f"Architectures: {' '.join(arches)}", f"Components: {COMPONENT}",
-           f"Description: {LABEL} for Debian {SUITE_RELEASE.get(suite, suite)}"]
+           f"Description: {LABEL} for {SUITE_LABEL.get(suite, suite)}"]
     for title, key in HASHES:
         out.append(f"{title}:")
         out += [f" {info[f][1][key]} {info[f][0]:>16} {f}" for f in files]
